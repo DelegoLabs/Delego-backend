@@ -115,6 +115,26 @@ describe("WebSocketStallMonitor", () => {
     expect(onStalled).not.toHaveBeenCalled();
   });
 
+  it("starts one heartbeat and clears both timers on a normal close", () => {
+    const { socket, emit } = makeFakeSocket();
+    const onStalled = vi.fn();
+    const monitor = new WebSocketStallMonitor(socket, { onStalled });
+
+    monitor.start();
+    monitor.start();
+    vi.advanceTimersByTime(10_000);
+    expect(socket.ping).toHaveBeenCalledTimes(1);
+
+    emit("close");
+    emit("pong");
+    vi.advanceTimersByTime(60_000);
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(socket.ping).toHaveBeenCalledTimes(1);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    expect(onStalled).not.toHaveBeenCalled();
+  });
+
   it("stop() clears timers so no late callback fires", () => {
     const { socket } = makeFakeSocket();
     const onStalled = vi.fn();
@@ -161,6 +181,15 @@ describe("enableSocketKeepAlive", () => {
     const setKeepAlive = vi.fn();
     enableSocketKeepAlive({ setKeepAlive }, 15_000);
     expect(setKeepAlive).toHaveBeenCalledWith(true, 15_000);
+  });
+
+  it("uses a 30-second TCP keep-alive delay by default", () => {
+    const setKeepAlive = vi.fn();
+
+    enableSocketKeepAlive({ setKeepAlive });
+
+    expect(setKeepAlive).toHaveBeenCalledTimes(1);
+    expect(setKeepAlive).toHaveBeenCalledWith(true, 30_000);
   });
 
   it("does not throw when the socket is missing or doesn't support it", () => {

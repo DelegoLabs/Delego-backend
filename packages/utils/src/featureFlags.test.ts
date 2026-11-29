@@ -76,6 +76,26 @@ describe("evaluateFlag — targeting rules", () => {
     expect(result.matchedRuleId).toBe("r1");
   });
 
+  it.each([
+    ["boolean", true, false],
+    ["number", 1, 0],
+    ["string", "default", ""],
+  ] as const)("preserves an explicit falsy %s override", (type, defaultValue, value) => {
+    const flag = buildFlag({
+      type,
+      defaultValue,
+      targetingRules: [
+        { id: "override", attribute: "plan", operator: "in", values: ["pro"], rollout: 100, value },
+      ],
+    });
+
+    expect(evaluateFlag(flag, "user-1", { plan: "pro" })).toMatchObject({
+      value,
+      reason: "target_match",
+      matchedRuleId: "override",
+    });
+  });
+
   it("falls through to default when the rule's attribute does not match", () => {
     const rule: TargetingRule = { id: "r1", attribute: "plan", operator: "in", values: ["pro"], rollout: 100, value: true };
     const flag = buildFlag({ targetingRules: [rule] });
@@ -127,20 +147,22 @@ describe("evaluateFlag — percentage rollout", () => {
     expect(first.reason).toBe(second.reason);
   });
 
-  it("reports reason 'rollout' (not 'target_match') for a partial rollout", () => {
-    // Find a user who lands within a 100% "matches" test to isolate reason vs rollout%.
+  it("includes bucket 49 and excludes bucket 50 from a 50% rollout", () => {
     const rule: TargetingRule = { id: "r1", attribute: "plan", operator: "in", values: ["pro"], rollout: 50, value: true };
     const flag = buildFlag({ targetingRules: [rule] });
-    // Search for a userId whose bucket falls under 50 so the rule actually applies.
-    let matched: string | undefined;
-    for (let i = 0; i < 200; i++) {
-      const uid = `search-${i}`;
-      if (evaluateFlag(flag, uid, { plan: "pro" }).reason === "rollout") {
-        matched = uid;
-        break;
-      }
-    }
-    expect(matched).toBeDefined();
+    const context = { plan: "pro" };
+
+    expect(bucketFor(flag.key, "boundary-49")).toBe(49);
+    expect(bucketFor(flag.key, "boundary-8")).toBe(50);
+    expect(evaluateFlag(flag, "boundary-49", context)).toMatchObject({
+      value: true,
+      reason: "rollout",
+      matchedRuleId: "r1",
+    });
+    expect(evaluateFlag(flag, "boundary-8", context)).toMatchObject({
+      value: false,
+      reason: "default",
+    });
   });
 
   it("excludes users outside the rollout percentage from the rule's value", () => {
