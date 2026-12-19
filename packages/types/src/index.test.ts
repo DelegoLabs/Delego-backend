@@ -1,5 +1,5 @@
 import { describe, it, expect, expectTypeOf } from "vitest";
-import { MerchantProfileUpdateSchema } from "@delegolabs/types";
+import { MerchantProfileUpdateSchema } from "./index.js";
 import type {
   User,
   Delegation,
@@ -11,7 +11,7 @@ import type {
   HealthCheckResponse,
   LLMMessage,
   EmergencyBroadcastSignal,
-} from "@delegolabs/types";
+} from "./index.js";
 
 describe("@delegolabs/types", () => {
   it("exports the merchant profile schema used by the gateway", () => {

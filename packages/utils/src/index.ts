@@ -286,8 +286,6 @@ export {
   buildDbSpanAttributes,
   buildErrorSpanAttributes,
   computeTraceMetrics,
-  tracedFetch,
-  initTelemetry,
   type SamplerType,
   type TraceExporterType,
   type Propagator,
@@ -339,5 +337,7 @@ export * from "./audit/index.js";
 export * from "./encryption/index.js";
 export * from "./carrier/index.js";
 export * from "./containerDigest.js";
+// Includes the canonical `tracedFetch`, `initTelemetry` and `withSpan`. An explicit
+// export of the same name above would silently shadow these.
 export * from "./telemetry/index.js";
 export * from "./magicBytes.js";

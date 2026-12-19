@@ -172,6 +172,23 @@ Oversized bodies receive HTTP **413** with the standard error envelope:
 
 The limit is checked via `Content-Length` when present and by streaming byte count otherwise. Invalid limit strings fall back to `100kb`.
 
+## Idempotency Keys
+
+Mutating requests may send an `Idempotency-Key` header. `middleware/idempotency.ts` stores the response in Redis and replays it when the request is retried.
+
+| Situation | Response |
+|---|---|
+| Same key and body, first request finished | Stored response with `Idempotency-Replayed: true` |
+| Same key and body, first request still running | **409** `IDEMPOTENCY_KEY_IN_PROGRESS` with `Retry-After` |
+| Same key, different body | **422** `IDEMPOTENCY_KEY_REUSED` |
+
+| Env var | Default | Notes |
+|---|---|---|
+| `GATEWAY_IDEMPOTENCY_TTL_SECONDS` | `86400` | How long a stored response is replayed. |
+| `GATEWAY_IDEMPOTENCY_CLAIM_TTL_SECONDS` | `300` | How long an unfinished request holds its key. |
+
+Bodies are compared byte for byte. Requests with a key are limited to 1 MiB, or the API v1 body limit if that is higher.
+
 ## Courier Webhooks
 
 `POST /api/v1/courier/webhooks/:carrier` (`fedex`, `ups` or `dhl`) verifies the

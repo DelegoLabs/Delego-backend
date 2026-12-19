@@ -33,7 +33,6 @@ export {
   type EmergencyBroadcastSignal,
 } from "./security.js";
 export { type ContainerDigestVerification, type ContainerDigestVerificationResult } from "./container-digest.js";
-export * from "./carrier.js";
 export * from "./coverage.js";
 export * from "./integration-testing.js";
 export * from "./e2e-testing.js";
@@ -93,4 +92,3 @@ export * from "./inventory.js";
 export * from "./discount.js";
 export * from "./cart.js";
 export type { EscrowSagaContext } from "./escrow.js";
-export type { TrustlineCheckResult } from "./wallet.js";

@@ -1,4 +1,3 @@
-import { getCacheClient } from "@delegolabs/cache";
 import type {
   AgentDefinition,
   AgentRunContext,
@@ -149,7 +148,10 @@ const LLM_TOOLS: LLMToolDefinition[] = [
   },
 ];
 
-function createDefaultSessionManager(): SessionManager {
+async function createDefaultSessionManager(): Promise<SessionManager> {
+  // Loaded on demand: @delegolabs/cache is CommonJS and require()s the ESM
+  // @delegolabs/utils, which must not happen when a session manager is injected.
+  const { getCacheClient } = await import("@delegolabs/cache");
   return new SessionManager(getCacheClient());
 }
 
@@ -346,7 +348,7 @@ export async function runBuyerAgent(
 ): Promise<AgentRunResult> {
   const runId = generateId();
   try {
-    const sessionManager = dependencies.sessionManager ?? createDefaultSessionManager();
+    const sessionManager = dependencies.sessionManager ?? (await createDefaultSessionManager());
     const guardrails = dependencies.guardrails ?? new GuardrailMiddleware();
     const llmClient = dependencies.llmClient ?? createDefaultLLMClient();
     const negotiator = dependencies.negotiator ?? new A2ANegotiator();
