@@ -13,6 +13,7 @@ import { startAutoReleaseWorker, stopAutoReleaseWorker } from "./workers/autoRel
 import { enablePostgresDisputeStore } from "./disputes/disputeStore.js";
 import { startTimeoutRefundScheduler } from "./workers/timeoutRefund.js";
 import { startShippingExceptionScheduler } from "./shipping/exceptionDetector.js";
+import { enablePostgresShipmentStore } from "./shipping/shipmentStore.js";
 import { startCarrierTrackingWorker } from "./webhooks/carrierWorker.js";
 import { startCarrierPollingScheduler } from "./workers/carrierPolling.js";
 import { startRateRefreshScheduler } from "./exchangeRate/index.js";
@@ -144,6 +145,7 @@ export type { ShippingAnomalyNotification } from "./shipping/notifications.js";
 export {
   getShipmentStore,
   InMemoryShipmentStore,
+  PostgresShipmentStore,
   resetShipmentStore,
   setShipmentStore,
 } from "./shipping/shipmentStore.js";
@@ -167,6 +169,7 @@ const log = createLogger(SERVICE_NAME, logLevel);
 const port = Number(process.env.PAYMENTS_PORT ?? DEFAULT_PORT);
 
 if (process.env.DATABASE_URL) enablePostgresDisputeStore();
+if (process.env.DATABASE_URL) enablePostgresShipmentStore();
 startAutoReleaseWorker();
 
 log.info("Starting service", { port, nodeEnv });

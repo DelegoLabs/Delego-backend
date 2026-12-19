@@ -1403,7 +1403,7 @@ export function registerRoutes(): Route[] {
     // Retrieve shipment registration status
     route("GET", "/api/v1/merchant/orders/:orderId/shipment", async (_req, res, params) => {
       try {
-        const shipment = getShipment(params.orderId);
+        const shipment = await getShipment(params.orderId);
         if (!shipment) {
           json(res, 404, {
             data: null,
