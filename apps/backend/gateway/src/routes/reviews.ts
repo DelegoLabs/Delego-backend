@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
 const { keypair } = require('stellar-sdk');
 import crypto from 'crypto';
-import { pool } from '../db/pool';
-import { requireAuth } from '../middleware/auth';
+import { pool } from '../db/pool.js';
+import { requireAuth } from '../middleware/auth.js';
 
 export interface ReviewSubmissionDTO {
   orderId: string;
