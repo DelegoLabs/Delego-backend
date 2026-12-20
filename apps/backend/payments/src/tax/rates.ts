@@ -16,8 +16,6 @@
  *   CA: CRA — GST/HST rates (2024); provincial revenue agencies for PST/QST
  */
 
-import type { TaxItemCategory } from "@delegolabs/types";
-
 export interface RateEntry {
   jurisdiction: string;
   rateBasisPoints: number;

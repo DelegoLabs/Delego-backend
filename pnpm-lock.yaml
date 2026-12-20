@@ -435,6 +435,12 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.1
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.9
+        version: 2.1.9(@types/node@22.20.1)
 
   apps/backend/notifications:
     dependencies:
@@ -578,6 +584,9 @@ importers:
       '@aws-sdk/client-kms':
         specifier: ^3.750.0
         version: 3.1121.0
+      '@delegolabs/agents':
+        specifier: workspace:*
+        version: link:../../../agents
       '@delegolabs/types':
         specifier: workspace:*
         version: link:../../../packages/types

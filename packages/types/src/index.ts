@@ -84,6 +84,7 @@ export * from "./schemas.js";
 export * from "./merchant-profile.js";
 export * from "./storefront.js";
 export * from "./shipping.js";
+export * from "./tax.js";
 export type {
   AnalyticsTimeBucket,
   MerchantSalesAggregate,

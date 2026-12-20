@@ -1853,7 +1853,7 @@ export function registerRoutes(): Route[] {
         const {
           upsertMemoryWithEmbedding,
           validateUpsertMemoryInput,
-        } = await import("../../../../agents/buyer-agent/src/memory/embeddingService.js");
+        } = await import("@delegolabs/agents/buyer-agent/memory");
         const { Pool: PgPool } = await import("pg");
         const db = new PgPool({
           connectionString:
@@ -1877,7 +1877,7 @@ export function registerRoutes(): Route[] {
         const {
           searchMemories,
           validateMemorySearchInput,
-        } = await import("../../../../agents/buyer-agent/src/memory/embeddingService.js");
+        } = await import("@delegolabs/agents/buyer-agent/memory");
         const { Pool: PgPool } = await import("pg");
         const db = new PgPool({
           connectionString:
