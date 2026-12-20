@@ -23,7 +23,7 @@ import {
 import { discoverAsset, type DiscoveryDeps } from "./discovery.js";
 import { getRedisConnection } from "../queue/txQueue.js";
 import { broadcastBalanceEvent, getSubscriberCount } from "../websocket/server.js";
-import { createHorizonServer } from "../../stellar/mockHorizon.js";
+import { createHorizonServer } from "../stellar/mockHorizon.js";
 
 const log = createLogger("wallet:assets:balances", process.env.LOG_LEVEL ?? "info");
 

@@ -31,7 +31,7 @@ import {
 } from "./sequenceMonitoring.js";
 import { addToDLQ } from "./transactionDLQ.js";
 import { insertAuditLog } from "../transactions/auditLog.js";
-import { createHorizonServer, isMockModeEnabled, type MockHorizonServer } from "../../stellar/mockHorizon.js";
+import { createHorizonServer, isMockModeEnabled, type MockHorizonServer } from "../stellar/mockHorizon.js";
 
 export { classifySubmissionFailure, type SubmissionFailure } from "./submissionFailure.js";
 

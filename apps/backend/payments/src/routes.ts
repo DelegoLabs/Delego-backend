@@ -2,6 +2,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   route,
   json,
+  createLogger,
+  openAIEmbed,
   createHealthRoutes,
   readBodyWithLimit,
   PayloadTooLargeError,
@@ -133,6 +135,7 @@ import {
 } from "./exchangeRate/index.js";
 import { CircuitBreakerOpenError } from "./exchangeRate/circuitBreaker.js";
 
+const memoryLog = createLogger("payments:agent-memory", process.env.LOG_LEVEL ?? "info");
 const paymentsHealthRegistry = createPaymentsHealthRegistry();
 const requireOrchestratorServiceAuth = requireServiceAuth({
   envVar: "ORCHESTRATOR_PAYMENTS_SERVICE_TOKEN",
@@ -1850,18 +1853,69 @@ export function registerRoutes(): Route[] {
 
     route("POST", "/api/v1/agent/memories", async (req, res) => {
       try {
-        const {
-          upsertMemoryWithEmbedding,
-          validateUpsertMemoryInput,
-        } = await import("../../../../agents/buyer-agent/src/memory/embeddingService.js");
         const { Pool: PgPool } = await import("pg");
         const db = new PgPool({
           connectionString:
             process.env.DATABASE_URL ?? "postgresql://delego:delego@localhost:5432/delego",
         });
         const body = await readJsonBody(req);
-        const input = validateUpsertMemoryInput(body);
-        const memory = await upsertMemoryWithEmbedding(db, input);
+        for (const field of ["userId", "category", "key", "value"] as const) {
+          if (!body[field] || typeof body[field] !== "string") {
+            throw new Error(`${field} is required`);
+          }
+        }
+        const categories = ["preference", "constraint", "address"] as const;
+        if (!categories.includes(body.category as (typeof categories)[number])) {
+          throw new Error("category must be one of: preference, constraint, address");
+        }
+
+        const input = {
+          userId: body.userId as string,
+          category: body.category as (typeof categories)[number],
+          key: body.key as string,
+          value: body.value as string,
+          confidence: body.confidence !== undefined ? Number(body.confidence) : 1,
+        };
+        let embeddingLiteral = "NULL";
+        try {
+          const embedding = await openAIEmbed(`${input.key}: ${input.value}`);
+          embeddingLiteral = `'[${embedding.join(",")}]'`;
+        } catch (err) {
+          memoryLog.warn("Could not generate embedding; storing without vector", {
+            userId: input.userId,
+            key: input.key,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+
+        const result = await db.query(
+          `INSERT INTO user_agent_memories
+             (user_id, category, key, value, embedding, confidence, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, ${embeddingLiteral}::vector, $5, NOW(), NOW())
+           ON CONFLICT (user_id, category, key)
+           DO UPDATE SET
+             value = EXCLUDED.value,
+             embedding = EXCLUDED.embedding,
+             confidence = EXCLUDED.confidence,
+             updated_at = NOW()
+           RETURNING id, user_id, category, key, value, confidence`,
+          [
+            input.userId,
+            input.category,
+            input.key,
+            input.value,
+            Math.min(1, Math.max(0, input.confidence)),
+          ],
+        );
+        const row = result.rows[0];
+        const memory = {
+          id: row.id,
+          userId: row.user_id,
+          category: row.category,
+          key: row.key,
+          value: row.value,
+          confidence: Number(row.confidence),
+        };
         json(res, 201, { data: memory, error: null });
       } catch (err) {
         if (err instanceof Error && err.message.includes("required")) {
@@ -1874,10 +1928,6 @@ export function registerRoutes(): Route[] {
 
     route("GET", "/api/v1/agent/memories/search", async (req, res) => {
       try {
-        const {
-          searchMemories,
-          validateMemorySearchInput,
-        } = await import("../../../../agents/buyer-agent/src/memory/embeddingService.js");
         const { Pool: PgPool } = await import("pg");
         const db = new PgPool({
           connectionString:
@@ -1886,8 +1936,86 @@ export function registerRoutes(): Route[] {
         const qs = Object.fromEntries(
           new URL(req.url ?? "/", "http://localhost").searchParams.entries()
         );
-        const input = validateMemorySearchInput(qs);
-        const memories = await searchMemories(db, input);
+        if (!qs.userId) throw new Error("userId is required");
+        if (!qs.promptText) throw new Error("promptText is required");
+        const categories = ["preference", "constraint", "address"] as const;
+        const category = categories.includes(qs.category as (typeof categories)[number])
+          ? qs.category
+          : undefined;
+        const limit = qs.limit !== undefined ? Math.min(20, Math.max(1, Number(qs.limit))) : 5;
+
+        let embedding: number[] | undefined;
+        try {
+          embedding = await openAIEmbed(qs.promptText);
+        } catch (err) {
+          memoryLog.warn("Embedding service unavailable; falling back to keyword search", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+
+        const conditions = ["user_id = $1"];
+        const params: unknown[] = [qs.userId];
+        if (embedding) {
+          conditions.push("embedding IS NOT NULL");
+          if (category) {
+            conditions.push(`category = $${params.length + 1}`);
+            params.push(category);
+          }
+          params.push(limit);
+          const embeddingLiteral = `'[${embedding.join(",")}]'::vector`;
+          const result = await db.query(
+            `SELECT id, user_id, category, key, value, confidence
+               FROM user_agent_memories
+              WHERE ${conditions.join(" AND ")}
+              ORDER BY embedding <=> ${embeddingLiteral}
+              LIMIT $${params.length}`,
+            params,
+          );
+          const memories = result.rows.map((row) => ({
+            id: row.id,
+            userId: row.user_id,
+            category: row.category,
+            key: row.key,
+            value: row.value,
+            confidence: Number(row.confidence),
+          }));
+          json(res, 200, { data: memories, error: null });
+          return;
+        }
+
+        const keywords = qs.promptText
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((word) => word.length > 2)
+          .slice(0, 8);
+        if (keywords.length > 0) {
+          const likeClauses = keywords.map((word) => {
+            params.push(`%${word}%`);
+            return `(value ILIKE $${params.length} OR key ILIKE $${params.length})`;
+          });
+          conditions.push(`(${likeClauses.join(" OR ")})`);
+        }
+        if (category) {
+          conditions.push(`category = $${params.length + 1}`);
+          params.push(category);
+        }
+        params.push(limit);
+        const result = await db.query(
+          `SELECT id, user_id, category, key, value, confidence
+             FROM user_agent_memories
+            WHERE ${conditions.join(" AND ")}
+            ORDER BY confidence DESC, updated_at DESC
+            LIMIT $${params.length}`,
+          params,
+        );
+        const memories = result.rows.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          category: row.category,
+          key: row.key,
+          value: row.value,
+          confidence: Number(row.confidence),
+        }));
         json(res, 200, { data: memories, error: null });
       } catch (err) {
         if (err instanceof Error && err.message.includes("required")) {

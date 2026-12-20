@@ -10,10 +10,10 @@
 import { Horizon, StellarToml } from "@stellar/stellar-sdk";
 import { createLogger } from "@delegolabs/utils";
 import type { AssetMetadata } from "@delegolabs/types";
-import { readAssetServiceConfig } from "./config.js";
+import { getStellarConfig, readAssetServiceConfig } from "./config.js";
 import { assetKey, isNativeCode } from "./utils.js";
 import { getRedisConnection } from "../queue/txQueue.js";
-import { createHorizonServer, getHorizonUrl } from "../../stellar/mockHorizon.js";
+import { createHorizonServer } from "../stellar/mockHorizon.js";
 
 const log = createLogger("wallet:assets:metadata", process.env.LOG_LEVEL ?? "info");
 

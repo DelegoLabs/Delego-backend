@@ -42,7 +42,7 @@ import { registerFaucetRoutes } from "./faucet/routes.js";
 import { registerFeeEstimatorRoutes } from "./feeEstimator/routes.js";
 import { registerMerchantDomainRoutes } from "./merchantDomain/routes.js";
 import { registerPathQuoteRoutes } from "./pathPayments/quoteProxy/routes.js";
-import { createHorizonServer, isMockModeEnabled } from "../stellar/mockHorizon.js";
+import { createHorizonServer, isMockModeEnabled } from "./stellar/mockHorizon.js";
 
 const log = createLogger("wallet:routes", process.env.LOG_LEVEL ?? "info");
 

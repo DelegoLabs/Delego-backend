@@ -13,6 +13,11 @@ export {
   containsPii,
 } from "./piiMasking.js";
 export {
+  EMBEDDING_DIMENSIONS,
+  openAIEmbed,
+  type OpenAIEmbedOptions,
+} from "./openAIEmbedding.js";
+export {
   DEFAULT_WEBSOCKET_MONITOR_CONFIG,
   enableSocketKeepAlive,
   WebSocketStallMonitor,

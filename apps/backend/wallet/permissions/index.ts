@@ -27,7 +27,7 @@ import {
 } from "../src/vault.js";
 import { checkSpendLimit } from "../src/spendLimits.js";
 import { getTransactionFee } from "../src/dynamicFee.js";
-import { createHorizonServer, isMockModeEnabled } from "../stellar/mockHorizon.js";
+import { createHorizonServer, isMockModeEnabled } from "../src/stellar/mockHorizon.js";
 
 const log = createLogger("wallet:permissions", process.env.LOG_LEVEL ?? "info");
 

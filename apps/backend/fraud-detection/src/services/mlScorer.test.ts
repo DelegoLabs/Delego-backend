@@ -45,7 +45,7 @@ const DEFAULT_WEIGHTS = {
 
 const DEFAULT_FEATURES = Object.keys(DEFAULT_WEIGHTS);
 
-const DEFAULT_THRESHOLDS = { low: 30, medium: 50, high: 70, critical: 90 };
+const DEFAULT_THRESHOLDS = { low: 30, medium: 30, high: 50, critical: 70 };
 
 /** Create a scorer whose loadModel resolves from the default (fallback) model. */
 function makeScorerWithDefaultModel(): MLScorer {
@@ -237,7 +237,8 @@ describe("MLScorer", () => {
       expect(scorer.getRiskLevel(69)).toBe("high");
     });
 
-    it("returns 'critical' for scores 90 and above", () => {
+    it("returns 'critical' for scores 70 and above", () => {
+      expect(scorer.getRiskLevel(70)).toBe("critical");
       expect(scorer.getRiskLevel(90)).toBe("critical");
       expect(scorer.getRiskLevel(100)).toBe("critical");
     });
@@ -246,6 +247,7 @@ describe("MLScorer", () => {
       const unloaded = new MLScorer("/no/model");
       expect(unloaded.getRiskLevel(0)).toBe("low");
       expect(unloaded.getRiskLevel(50)).toBe("high");
+      expect(unloaded.getRiskLevel(70)).toBe("critical");
       expect(unloaded.getRiskLevel(95)).toBe("critical");
     });
   });

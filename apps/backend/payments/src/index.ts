@@ -101,11 +101,10 @@ export {
 
 // ─── #505 Tax Calculation Engine ─────────────────────────────────────────────
 
-export { calculateTax } from "./tax/taxCalculator.js";
-export { validateTaxCalculationRequest } from "./tax/validation.js";
-export { validateVatIdFormat } from "./tax/vatIdValidator.js";
-export type { TaxCalculationParams, TaxCalculationResult } from "./tax/types.js";
-export { InvalidTaxParamsError, UnknownJurisdictionError } from "./tax/types.js";
+export { calculateTax, computeTaxAmount } from "./tax/engine.js";
+export { validateTaxCalculationParams } from "./tax/validation.js";
+export { isValidVatId } from "./tax/vatId.js";
+export type { TaxCalculationParams, TaxCalculationResult } from "@delegolabs/types";
 
 // ─── #45 Escrow Auto-Release on Delivery Confirmation ──────────────────────
 

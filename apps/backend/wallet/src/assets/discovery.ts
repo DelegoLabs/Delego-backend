@@ -27,7 +27,7 @@ import {
   type MetadataResolverDeps,
 } from "./metadata.js";
 import { getRedisConnection } from "../queue/txQueue.js";
-import { createHorizonServer } from "../../stellar/mockHorizon.js";
+import { createHorizonServer } from "../stellar/mockHorizon.js";
 
 const log = createLogger("wallet:assets:discovery", process.env.LOG_LEVEL ?? "info");
 
