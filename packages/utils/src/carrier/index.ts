@@ -11,11 +11,7 @@ import type {
   DeliveryStateEvent,
   NormalizedDeliveryStatus,
 } from "@delegolabs/types";
-import { generateId } from "../id.js";
-import { createLogger } from "../logger.js";
 import { RedisStreamManager } from "../redis/streams.js";
-
-const logger = createLogger("carrier-webhook-normalizer");
 
 export const CARRIER_DELIVERY_STREAM = "stream:carrier:delivery_events";
 
@@ -325,7 +321,7 @@ export class DHLWebhookParser implements CarrierParser {
  */
 export class CarrierWebhookNormalizer {
   private readonly parsers = new Map<CanonicalCarrier, CarrierParser>();
-  private readonly streamManager?: RedisStreamManager<DeliveryStateEvent>;
+  readonly streamManager?: RedisStreamManager<DeliveryStateEvent>;
 
   constructor(options?: {
     redisClient?: any;
