@@ -3,9 +3,10 @@ import type {
   TransactionRequest,
   TransactionResult,
 } from "@delegolabs/types";
-import { createLogger } from "@delegolabs/utils";
+import { createLogger, SERVICE_AUTH_HEADER, tracedFetch } from "@delegolabs/utils";
 import { getWalletUrl } from "./config.js";
 import { estimateTransactionFee, type FeeEstimate } from "./feeEstimator.js";
+import { normalizeContractError } from "./errors.js";
 
 const log = createLogger(
   "payments:wallet-client",
@@ -45,6 +46,12 @@ export async function getTransactionFeeEstimate(): Promise<FeeEstimate> {
 export async function submitContractCall(
   request: TransactionRequest,
 ): Promise<TransactionResult> {
+  const serviceToken = process.env.PAYMENTS_WALLET_SERVICE_TOKEN;
+  if (!serviceToken?.trim()) {
+    throw normalizeContractError(new Error("PAYMENTS_WALLET_SERVICE_TOKEN is not configured"));
+  }
+  const userId = request.userId;
+
   const walletUrl = getWalletUrl();
   const url = `${walletUrl}/transactions/submit`;
 
@@ -61,9 +68,13 @@ export async function submitContractCall(
 
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await tracedFetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        [SERVICE_AUTH_HEADER]: serviceToken,
+        ...(userId?.trim() ? { "x-delego-user-id": userId } : {}),
+      },
       body: JSON.stringify({
         sourceAddress: request.sourceAddress,
         contractId: request.contractId,
@@ -80,7 +91,7 @@ export async function submitContractCall(
       error: message,
       method: request.method,
     });
-    throw new Error(`Wallet service unavailable: ${message}`);
+    throw normalizeContractError(new Error(`Wallet service unavailable: ${message}`));
   }
 
   const rawBody = await response.text();
@@ -92,8 +103,10 @@ export async function submitContractCall(
       status: response.status,
       method: request.method,
     });
-    throw new Error(
-      `Wallet service returned invalid response (status ${response.status})`,
+    throw normalizeContractError(
+      new Error(
+        `Wallet service returned invalid response (status ${response.status})`,
+      ),
     );
   }
 
@@ -105,11 +118,13 @@ export async function submitContractCall(
       error: message,
       method: request.method,
     });
-    throw new Error(message);
+    throw normalizeContractError(new Error(message));
   }
 
   if (!body.data) {
-    throw new Error("Wallet service returned empty transaction result");
+    throw normalizeContractError(
+      new Error("Wallet service returned empty transaction result"),
+    );
   }
 
   log.info("Escrow contract transaction submitted", {

@@ -110,7 +110,7 @@ function deriveChild(
 
 function fingerprint(key: Buffer): number {
   const sha = crypto.createHash("sha256").update(key).digest();
-  const ripemd = crypto.createHash("ripemd164").update(sha).digest();
+  const ripemd = crypto.createHash("ripemd160").update(sha).digest();
   return ripemd.readUInt32BE(0);
 }
 
@@ -150,8 +150,6 @@ function derivePath(
 // BIP-39 mnemonic handling
 // ---------------------------------------------------------------------------
 
-const BIP39_WORDLIST_SIZE = 2048;
-
 /**
  * Validate a BIP-39 mnemonic (checksum check).
  * Returns true if the mnemonic is valid, false otherwise.
@@ -161,8 +159,6 @@ export function validateMnemonic(mnemonic: string): boolean {
   if (words.length % 3 !== 0 || words.length < 12 || words.length > 24) {
     return false;
   }
-  // Convert words to indices
-  const indices: number[] = [];
   for (const word of words) {
     // We do a simple length check since we can't include the full wordlist.
     // The checksum validation is done via the entropy encoding.
@@ -206,18 +202,15 @@ function mnemonicToEntropy(mnemonic: string): Buffer {
   // For production use, this should be replaced with the full BIP-39
   // wordlist lookup.  This minimal implementation validates structure only.
   const entropyBytes = entropyBits / 8;
-  const checksumBytes = checksumBits / 8;
+  const checksumBytes = Math.ceil(checksumBits / 8);
 
   // Use PBKDF2 to derive entropy from the mnemonic (BIP-39 salt = "mnemonic" + passphrase)
   const salt = Buffer.from("mnemonic", "utf-8");
   const iterations = 2048;
   const keyLen = entropyBytes + checksumBytes;
 
-  // For a real implementation, you'd use the wordlist.  Here we use a
-  // simplified derivation that produces a deterministic result from the
-  // mnemonic words for validation purposes.
   const combined = Buffer.from(words.join(" "), "utf-8");
-  const derived = crypto.pbkdf2Sync("sha512", combined, salt, iterations, keyLen);
+  const derived = crypto.pbkdf2Sync(combined, salt, iterations, keyLen, "sha512");
 
   return derived.subarray(0, entropyBytes);
 }
@@ -309,7 +302,7 @@ export function deriveKeyHierarchy(
     publicKey: masterKey.toString("hex"),
     chainCode: masterChainHex,
     depth: 0,
-    parentFingerprint: 0,
+    parentFingerprint: masterFp,
     childNumber: 0,
     isHardened: false,
   };

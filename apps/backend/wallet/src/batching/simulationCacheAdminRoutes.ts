@@ -9,7 +9,7 @@
  * GET  /admin/simulation/cache/config          – get cache config
  * POST /admin/simulation/cache/config          – update cache config
  */
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage } from "node:http";
 import { route, json, type Route } from "@delegolabs/utils";
 import {
   getSimulationCacheMetrics,
@@ -18,8 +18,6 @@ import {
   setContractVersion,
   getContractVersion,
   warmupCache,
-  initSimulationCache,
-  type SimulationCacheConfig,
 } from "../simulationCache.js";
 import { createLogger } from "@delegolabs/utils";
 
@@ -121,7 +119,9 @@ export function registerSimulationCacheAdminRoutes(): Route[] {
           const STELLAR_STRKEY_RE = /^[GC][A-Z2-7]{55}$/;
           const scArgs = args.map((arg) => {
             if (typeof arg === "string" && STELLAR_STRKEY_RE.test(arg)) {
-              try { return Address.fromString(arg).toScVal(); } catch {}
+              try { return Address.fromString(arg).toScVal(); } catch (err) {
+                log.warn("Failed to convert arg to ScVal as Address, falling back to nativeToScVal", { arg, error: err instanceof Error ? err.message : String(err) });
+              }
             }
             return nativeToScVal(arg);
           });

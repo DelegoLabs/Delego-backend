@@ -1,5 +1,5 @@
 export * from "./types.js";
-export { signWebhookPayload, WEBHOOK_SIGNATURE_HEADER } from "./hmac.js";
+export { signWebhookPayload, signWebhookPayloadDual, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_SIGNATURE_PREVIOUS_HEADER, type WebhookPayload } from "./hmac.js";
 export { WebhookDeliveryTracker, defaultWebhookDeliveryTracker } from "./deliveryTracker.js";
 export { WebhookRegistry, defaultWebhookRegistry, matchesFilters } from "./registry.js";
 export { WebhookDispatcher } from "./dispatcher.js";
@@ -7,3 +7,7 @@ export type { WebhookSender, WebhookSendResult, DispatchSummary } from "./dispat
 export { WebhookRetryWorker } from "./retryWorker.js";
 export type { WebhookRetryBatchResult } from "./retryWorker.js";
 export { computeWebhookMetrics } from "./metrics.js";
+export { WebhookBullQueue, createWebhookBullQueue, RETRY_DELAYS_MS } from "./bullQueue.js";
+export type { WebhookJobData } from "./bullQueue.js";
+export { WebhookSecretRotationService, defaultSecretRotationService } from "./secretRotation.js";
+export type { DualSignResult } from "./secretRotation.js";

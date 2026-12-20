@@ -5,8 +5,8 @@ import {
   mapChainEscrowStatus,
   orderIdToContractBytes,
   readEscrowFromChain,
-  submitContractInvocation,
 } from "./contractClient.js";
+import { submitContractInvocationWithRetry } from "./contractInvocationRetry.js";
 import {
   createPaymentRecord,
   findPaymentRecordByEscrowId,
@@ -15,6 +15,8 @@ import {
   updatePaymentRecord,
 } from "./paymentRecordStore.js";
 import { publishPaymentStatusEvent } from "./redisEvents.js";
+import { getEscrowFundingLockManager } from "./escrowFundingLock.js";
+import { checkEscrowVelocity } from "./fraudGuard.js";
 import {
   InsufficientEscrowBalanceError,
   type DisputeEscrowParams,
@@ -23,29 +25,16 @@ import {
   type EscrowStatusResult,
   type FundEscrowParams,
   type FundEscrowResult,
-  type PartialReleaseEscrowParams,
-  type PartialReleaseResult,
   type PartialRefundEscrowParams,
   type PartialRefundResult,
+  type PartialReleaseEscrowParams,
+  type PartialReleaseResult,
   type PaymentRecord,
   type RefundEscrowParams,
   type RefundResult,
   type ReleaseEscrowParams,
   type ReleaseResult,
   type RemainingBalance,
-import { getEscrowFundingLockManager } from "./escrowFundingLock.js";
-import type {
-  DisputeEscrowParams,
-  DisputeResult,
-  EscrowCoordinator,
-  EscrowStatusResult,
-  FundEscrowParams,
-  FundEscrowResult,
-  PaymentRecord,
-  RefundEscrowParams,
-  RefundResult,
-  ReleaseEscrowParams,
-  ReleaseResult,
 } from "./types.js";
 
 const log = createLogger("payments:escrow-coordinator", process.env.LOG_LEVEL ?? "info");
@@ -143,6 +132,14 @@ export const escrowCoordinator: EscrowCoordinator = {
       });
       return toFundResult(existing);
     }
+    const velocity = await checkEscrowVelocity(params.buyerAddress);
+    if (velocity.paused) {
+      log.warn("Escrow funding blocked: buyer paused pending fraud review", {
+        orderId: params.orderId,
+        buyerAddress: params.buyerAddress,
+      });
+      return { escrowId: "", txHash: "", ledger: 0, status: "failed" };
+    }
 
     // Issue #147 — Use adaptive locking for escrow funding
     const lockManager = getEscrowFundingLockManager();
@@ -165,7 +162,7 @@ export const escrowCoordinator: EscrowCoordinator = {
     });
 
     try {
-      const tx = await submitContractInvocation({
+      const tx = await submitContractInvocationWithRetry({
         sourceAddress: params.buyerAddress,
         contractId: params.escrowContractId,
         method: "deposit",
@@ -251,7 +248,7 @@ export const escrowCoordinator: EscrowCoordinator = {
     await updatePaymentRecord(record.id, { failureReason: null });
 
     try {
-      const tx = await submitContractInvocation({
+      const tx = await submitContractInvocationWithRetry({
         sourceAddress: params.callerAddress,
         contractId: params.escrowContractId,
         method: "release",
@@ -325,7 +322,7 @@ export const escrowCoordinator: EscrowCoordinator = {
     await updatePaymentRecord(record.id, { failureReason: null });
 
     try {
-      const tx = await submitContractInvocation({
+      const tx = await submitContractInvocationWithRetry({
         sourceAddress: params.callerAddress,
         contractId: params.escrowContractId,
         method: "refund",
@@ -407,7 +404,7 @@ export const escrowCoordinator: EscrowCoordinator = {
     await updatePaymentRecord(record.id, { failureReason: null });
 
     try {
-      const tx = await submitContractInvocation({
+      const tx = await submitContractInvocationWithRetry({
         sourceAddress: params.callerAddress,
         contractId: params.escrowContractId,
         method: "dispute",
@@ -478,7 +475,7 @@ export const escrowCoordinator: EscrowCoordinator = {
     await updatePaymentRecord(record.id, { failureReason: null });
 
     try {
-      const tx = await submitContractInvocation({
+      const tx = await submitContractInvocationWithRetry({
         sourceAddress: params.callerAddress,
         contractId: params.escrowContractId,
         method: "partial_refund",
@@ -560,7 +557,7 @@ export const escrowCoordinator: EscrowCoordinator = {
     await updatePaymentRecord(record.id, { failureReason: null });
 
     try {
-      const tx = await submitContractInvocation({
+      const tx = await submitContractInvocationWithRetry({
         sourceAddress: params.callerAddress,
         contractId: params.escrowContractId,
         method: "partial_release",

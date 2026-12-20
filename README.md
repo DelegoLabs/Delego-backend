@@ -41,6 +41,8 @@ Delego (web) ──> API Gateway ──> Orchestrator / Wallet / Payments / Noti
 | Wallet | `@delegolabs/wallet` | 3012 | Stellar accounts, Soroban permissions, tx signing/submission |
 | Payments | `@delegolabs/payments` | 3014 | Escrow coordination, settlements, refunds |
 | Notifications | `@delegolabs/notifications` | 3015 | Email/push notifications with retry (DLQ) |
+| Cert Manager | `@delegolabs/certmanager` | 3020 | Automated TLS certificates: ACME issuance, renewal, CT logs, inventory, revocation, deployment |
+| DB Vacuum | `@delegolabs/db-vacuum` | 3022 | PostgreSQL bloat monitoring: dead-tuple thresholds, alerts, non-blocking `VACUUM ANALYZE`, worker metrics |
 
 Each service is independently deployable and exposes `GET /health`.
 
@@ -123,6 +125,8 @@ pnpm test:e2e                # end-to-end tests
 - [Architecture](./ARCHITECTURE.md)
 - [Operational runbook (DLQ)](./OPERATIONAL_RUNBOOK_DLQ.md)
 - [Email retry DLQ design](./DEPLOYMENT_EMAIL_RETRY_DLQ.md)
+- [Operational runbook (encryption)](./OPERATIONAL_RUNBOOK_ENCRYPTION.md)
+- [PII data catalog](./docs/PII_CATALOG.md)
 
 ## 🤝 Contributing
 
@@ -130,4 +134,4 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md). Commits follow [Conventional Commits](
 
 ---
 
-**Last Updated**: August 2026
+**Last Updated**: September 2026

@@ -10,6 +10,46 @@ pnpm --filter @delegolabs/notifications dev
 
 Health check: `GET http://localhost:3015/health`
 
+## Notification Preference Center (Issue #115)
+
+Granular per-channel / per-category controls with frequency options, quiet hours (timezone-aware), org → user inheritance, and a migration tool.
+
+### Endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/preferences/:userId?orgId=<id>` | Effective preference (org defaults inherited where the user made no explicit choice) |
+| `PUT` | `/preferences/:userId` | Replace the user's preference document wholesale |
+| `PATCH` | `/preferences/:userId` | Apply a partial update (channels, categories, quiet hours, unsubscribe) |
+| `GET` | `/preferences/org/:orgId` | Org-level default preferences |
+| `PUT` | `/preferences/org/:orgId` | Set org-level default preferences |
+| `POST` | `/preferences/migrate` | Run the preference migration tool (legacy v1 → v2) |
+| `GET` | `/preferences/migrations` | List preference migration history |
+
+### Preference document
+
+```ts
+interface NotificationPreference {
+  userId: string;
+  orgId?: string;
+  channels: Record<"email" | "push" | "in_app" | "sms", ChannelPreference>;
+  categories: Record<string, CategoryPreference>;
+  quietHours: { enabled: boolean; start: string; end: string; timezone: string };
+  globalUnsubscribe: boolean;
+  updatedAt: string;
+}
+```
+
+Each channel carries `enabled`, a `frequency` (`immediate` | `hourly_digest` | `daily_digest` | `weekly_digest`), and per-type toggles. Each category carries `enabled`, allowed `channels`, a `frequency` (`immediate` | `digest`), and `criticalOnly`. Quiet hours are evaluated in the configured IANA timezone; non-critical notifications are suppressed inside the window.
+
+### Inheritance
+
+Org-level defaults (via `/preferences/org/:orgId`) are inherited by users who have not made an explicit choice. A user value that still equals the built-in default is treated as unset and falls through to the org default; explicit (non-default) user choices always win.
+
+### Schema migration
+
+Run `pnpm db:migrate` to apply `023_notification_preference_center.sql`, which adds `org_id`, `preferences` (JSONB), and `version` to `notification_preferences`, creates `org_notification_preferences`, and creates `preference_migrations`. The migration tool converts legacy boolean-only rows into the JSONB document and is safe to re-run.
+
 ## Permission Event Listener (Issue #57)
 
 The notifications service can subscribe to on-chain permission lifecycle
@@ -78,6 +118,25 @@ is substituted so every template renders coherently.
   the listener, which advances the cursor by `processedLedger + 1` after
   each batch.
 
+## Escrow Release Reminders (Issue #587)
+
+A BullMQ worker emails buyers 48h and 12h before an `in_transit` order's
+`orders.escrow_deadline`, when the escrow auto-finalizes. It is off by default.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ESCROW_REMINDERS_ENABLED` | `false` | Set to `true` to start the worker (needs Redis) |
+| `ESCROW_REMINDER_SCAN_INTERVAL_MS` | `900000` | How often orders are scanned |
+| `APP_BASE_URL` | `http://localhost:3000` | Base of the `/orders/:id/confirm` link in the email |
+
+- Requires migration `049_escrow_release_reminders`; whatever moves an order to
+  `in_transit` must set `escrow_deadline`. Orders without one get no reminders.
+- A reminder is sent once per (order, window): deterministic BullMQ job id plus a
+  claim row in `escrow_reminders_sent`, released only if the send fails.
+- The order is re-checked at send time; confirmed, disputed or soft-deleted
+  orders get nothing.
+- Email text comes from the `escrow_release_reminder_*` keys in `src/i18n/*.json`.
+
 ## Push Subscription Cleanup (Issue #137)
 
 Push subscriptions are stored with delivery-health metadata (`failureCount`,
@@ -129,6 +188,18 @@ The retry behavior is configured via environment variables:
 | `EMAIL_DLQ_ENABLED` | boolean | true | true/false | Enable/disable DLQ logging (set to false for testing) |
 | `SENDGRID_API_KEY` | string | - | - | SendGrid API key for email dispatch |
 | `FROM_EMAIL` | string | noreply@delego.app | - | Sender email address |
+| `SMTP_HOST` | string | - | - | Enables pooled SMTP delivery; when unset, SendGrid is used |
+| `SMTP_PORT` | integer | 587 | 1-65535 | SMTP server port |
+| `SMTP_SECURE` | boolean | port-dependent | true/false | Use TLS immediately; defaults to true on port 465 |
+| `SMTP_USER` | string | - | - | Optional SMTP authentication username (set with `SMTP_PASSWORD`) |
+| `SMTP_PASSWORD` | string | - | - | Optional SMTP authentication password (set with `SMTP_USER`) |
+| `SMTP_RATE_LIMIT` | integer | 100 | 1+ | Maximum SMTP messages per second |
+
+When `SMTP_HOST` is configured it takes precedence over SendGrid. The service
+shares one Nodemailer pool with at most 10 connections, up to 100 messages per
+connection, and a 30-second socket inactivity timeout. Nodemailer replaces
+failed pool connections automatically. Without `SMTP_HOST`, delivery continues
+through the existing SendGrid client and requires `SENDGRID_API_KEY`.
 
 ### Retry Strategy
 

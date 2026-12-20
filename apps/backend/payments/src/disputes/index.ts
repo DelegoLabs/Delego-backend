@@ -8,12 +8,23 @@ export {
   openDispute,
   submitEvidence,
   submitMediationDecision,
+  submitMerchantResponse,
   type OpenDisputeParams,
 } from "./mediation.js";
 
 export { InvalidPartialRefundAmountError, executePartialRefund, type PartialRefundOutcome } from "./partialRefund.js";
 
 export { findAndEscalateBreachedDisputes, startSlaEscalationScheduler, type SlaEscalationResult } from "./slaEscalation.js";
+
+// Issue #403 — Automated dispute escalation worker for stalled arbitrations
+export {
+  DEFAULT_STALLED_HOURS,
+  findAndEscalateStalledDisputes,
+  startDisputeEscalationWorker,
+  type DisputeEscalationResult,
+  type DisputeEscalationRule,
+  type DisputeEscalationWorkerOptions,
+} from "./escalationWorker.js";
 
 export {
   enablePostgresDisputeStore,
@@ -51,12 +62,24 @@ export {
 
 export { assertTransition, canTransition, isTerminal, planAdvance } from "./stateMachine.js";
 
+// Issue #296 — Automated Dispute Mediation & Rule-Based Arbitration Engine
+export {
+  evaluateDisputeRules,
+  runAutoMediation,
+  sweepAutoMediation,
+  type AutoMediationInput,
+  type CarrierTrackingInfo,
+  type DisputeMediationDecision,
+  type PartialRefundOffer,
+} from "./mediator.js";
+
 export type {
   Dispute,
   DisputeEvidenceEntry,
   DisputeEvidenceInput,
   DisputeResolution,
   DisputeStatus,
+  DisputeTier,
   MediationDecision,
   PartialRefundRequest,
   ResolutionType,

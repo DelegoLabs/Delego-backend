@@ -1,0 +1,22 @@
+{
+  "name": "@delegolabs/monitoring",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Delego monitoring/alerting module (on-call schedules, escalation policies, alert routing) served by the gateway",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "lint": "echo 'TODO: add eslint'",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@delegolabs/types": "workspace:*",
+    "@delegolabs/utils": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.9"
+  }
+}
