@@ -4,7 +4,13 @@
  */
 
 export * from "./audit.js";
-export * from "./audit-chain.js";
+export type {
+  AuditLogChainEntry,
+  AuditLogChainInput,
+  ChainVerificationResult,
+  MerkleRootResult,
+  MerklePublisherConfig,
+} from "./audit-chain.js";
 export * from "./assets.js";
 export * from "./user.js";
 export * from "./delegation.js";
