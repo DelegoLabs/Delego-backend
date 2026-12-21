@@ -1,4 +1,4 @@
-import { Keypair, Horizon, TransactionBuilder, Networks } from "@stellar/stellar-sdk";
+import { Keypair, TransactionBuilder, Networks } from "@stellar/stellar-sdk";
 import type { WalletAccount, StellarNetwork } from "@delegolabs/types";
 import { vaultService } from "../src/vault.js";
 import { createLogger } from "@delegolabs/utils";

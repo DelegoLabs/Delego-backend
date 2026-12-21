@@ -79,6 +79,7 @@ pids/
 *.pid
 *.seed
 *.pid.lock
+_tmp_*
 
 # Optional npm cache directory
 .npm

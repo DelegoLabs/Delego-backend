@@ -9,7 +9,7 @@ import {
   isWebhookStale,
   findExpiredSigningKeys,
   getOracleHealthStatus,
-} from "./oracleHealth";
+} from "./oracleHealth.js";
 import { getCacheClient } from "@delegolabs/cache";
 // NOTE: the reviewer-reported TS1005 at packages/cache/src/client.ts:305 is outside
 // this file; the test file itself has no unbalanced braces. Fix that file separately.

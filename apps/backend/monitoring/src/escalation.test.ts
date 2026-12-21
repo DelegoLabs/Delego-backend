@@ -23,11 +23,13 @@ function makePolicy(overrides: Partial<EscalationPolicy> = {}): EscalationPolicy
         delayMinutes: 0,
         targets: [{ type: "user", id: "user-1" }],
         channels: ["slack"],
+        repeat: false,
       },
       {
         delayMinutes: 15,
         targets: [{ type: "user", id: "user-2" }],
         channels: ["pagerduty", "sms"],
+        repeat: false,
       },
     ],
     ...overrides,
