@@ -9,7 +9,7 @@
  * This file implements 1% of the feature: the core rate limiting logic.
  */
 
-import type Redis from "ioredis";
+import type { Redis as RedisClient } from "ioredis";
 
 /**
  * Rate limit check result with cooldown information.
@@ -27,14 +27,14 @@ export interface RateLimitResult {
  * Friendbot proxy rate limiter enforcing 60-second cooldowns.
  */
 export class FriendBotRateLimiter {
-  private readonly redis: Redis;
+  private readonly redis: RedisClient;
   private readonly cooldownSeconds: number;
 
   /**
    * @param redis - Redis client for storing cooldown state
    * @param cooldownSeconds - Cooldown duration in seconds (default: 60)
    */
-  constructor(redis: Redis, cooldownSeconds = 60) {
+  constructor(redis: RedisClient, cooldownSeconds = 60) {
     this.redis = redis;
     this.cooldownSeconds = cooldownSeconds;
   }

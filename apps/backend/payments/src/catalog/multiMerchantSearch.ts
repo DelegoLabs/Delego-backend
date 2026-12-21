@@ -8,9 +8,6 @@
  * list of offers scored by: 40 % price + 30 % shipping + 30 % merchant rating.
  */
 import { Pool } from "pg";
-import { createLogger } from "@delegolabs/utils";
-
-const log = createLogger("payments:catalog", process.env.LOG_LEVEL ?? "info");
 
 // ── DB pool (lazy) ────────────────────────────────────────────────────────────
 
@@ -103,14 +100,6 @@ export async function searchAndRankOffers(
   query: MultiMerchantSearchQuery
 ): Promise<RankedMerchantProductOffer[]> {
   const { keywords, destinationCountry, maxResults = 20 } = query;
-
-  // Build a set of tsquery tokens from the keywords for full-text matching.
-  const tokens = keywords
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((w) => w.replace(/[^a-zA-Z0-9]/g, ""))
-    .filter(Boolean)
-    .join(" & ");
 
   const { rows } = await getPool().query<{
     merchant_id: string;

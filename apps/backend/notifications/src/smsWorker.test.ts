@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 
 import {
   SMS_RATE_LIMIT,
@@ -6,6 +6,10 @@ import {
   handleTwilioStatusCallback,
   maskPhoneNumber,
   sendSmsNotification,
+  parseRetryAfterHeader,
+  setSmsTimeout,
+  getSmsTimeout,
+  DEFAULT_SMS_TIMEOUT_MS,
   type SmsNotificationJobData,
 } from "./smsWorker.js";
 import type { SmsSender } from "./sms/types.js";
@@ -102,5 +106,90 @@ describe("handleTwilioStatusCallback", () => {
 describe("SMS_RATE_LIMIT", () => {
   it("caps sends at 10 per second", () => {
     expect(SMS_RATE_LIMIT).toEqual({ max: 10, duration: 1_000 });
+  });
+});
+describe("parseRetryAfterHeader", () => {
+  it("parses numeric seconds", () => {
+    expect(parseRetryAfterHeader("120")).toBe(120000);
+    expect(parseRetryAfterHeader("0")).toBe(0);
+    expect(parseRetryAfterHeader("  60  ")).toBe(60000);
+  });
+
+  it("parses HTTP-date format", () => {
+    // Future date
+    const futureDate = new Date(Date.now() + 60000);
+    const result = parseRetryAfterHeader(futureDate.toUTCString());
+    expect(result).toBeGreaterThan(0);
+    expect(result).toBeLessThan(120000);
+  });
+
+  it("returns null for invalid input", () => {
+    expect(parseRetryAfterHeader(undefined)).toBeNull();
+    expect(parseRetryAfterHeader(null)).toBeNull();
+    expect(parseRetryAfterHeader("")).toBeNull();
+    expect(parseRetryAfterHeader("invalid")).toBeNull();
+  });
+
+  it("returns null for past HTTP-date", () => {
+    const pastDate = new Date(Date.now() - 60000);
+    expect(parseRetryAfterHeader(pastDate.toUTCString())).toBeNull();
+  });
+});
+
+describe("SMS timeout configuration", () => {
+  const originalTimeout = getSmsTimeout();
+
+  afterEach(() => {
+    setSmsTimeout(originalTimeout);
+  });
+
+  it("has default timeout of 30 seconds", () => {
+    expect(getSmsTimeout()).toBe(DEFAULT_SMS_TIMEOUT_MS);
+  });
+
+  it("allows configurable timeout", () => {
+    setSmsTimeout(60000);
+    expect(getSmsTimeout()).toBe(60000);
+  });
+
+  it("rejects timeout below 1000ms", () => {
+    expect(() => setSmsTimeout(500)).toThrow();
+  });
+});
+
+describe("sendSmsNotification with timeout", () => {
+  const job: SmsNotificationJobData = {
+    orderId: "order-timeout",
+    recipientPhone: "+2348012345678",
+    messageText: "Test message",
+    priority: "standard",
+  };
+
+  beforeEach(() => {
+    setSmsTimeout(100);
+  });
+
+  afterEach(() => {
+    setSmsTimeout(DEFAULT_SMS_TIMEOUT_MS);
+  });
+
+  it("times out when sender takes too long", async () => {
+    const slowSender: SmsSender = {
+      send: vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return { providerMessageId: "SM123" };
+      }),
+    };
+
+    await expect(sendSmsNotification(job, slowSender)).rejects.toThrow("timed out");
+  });
+
+  it("sends successfully when within timeout", async () => {
+    const fastSender: SmsSender = {
+      send: vi.fn(async () => ({ providerMessageId: "SM123" })),
+    };
+
+    const result = await sendSmsNotification(job, fastSender);
+    expect(result.providerMessageId).toBe("SM123");
   });
 });

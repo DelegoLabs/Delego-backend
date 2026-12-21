@@ -20,6 +20,12 @@ export const SMS_NOTIFICATION_QUEUE = "sms-notifications";
 /** Twilio's carrier limit for this integration: 10 messages per second. */
 export const SMS_RATE_LIMIT = { max: 10, duration: 1_000 } as const;
 
+/** Default SMS provider timeout in ms */
+export const DEFAULT_SMS_TIMEOUT_MS = 30_000;
+
+/** Configurable SMS timeout */
+let smsTimeoutMs = DEFAULT_SMS_TIMEOUT_MS;
+
 export interface SmsNotificationJobData {
   orderId: string;
   recipientPhone: string;
@@ -85,6 +91,7 @@ export async function enqueueSmsNotification(
 /**
  * Send one notification through the supplied sender. Exported separately from
  * the BullMQ worker so the Twilio boundary stays unit-testable.
+ * Uses AbortSignal.timeout for explicit HTTP request timeout.
  */
 export async function sendSmsNotification(
   data: SmsNotificationJobData,
@@ -97,18 +104,93 @@ export async function sendSmsNotification(
     priority: job.priority,
   });
 
-  const result = await sender.send({
-    channel: "sms",
-    to: job.recipientPhone,
-    body: job.messageText,
-  });
+  // Create abort controller with configurable timeout
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), smsTimeoutMs);
 
-  log.info("SMS notification sent", {
-    orderId: job.orderId,
-    phone: maskPhoneNumber(job.recipientPhone),
-    providerMessageId: result.providerMessageId,
-  });
-  return result;
+  try {
+    const result = await sender.send({
+      channel: "sms",
+      to: job.recipientPhone,
+      body: job.messageText,
+      signal: controller.signal as AbortSignal,
+    });
+
+    clearTimeout(timeoutId);
+
+    log.info("SMS notification sent", {
+      orderId: job.orderId,
+      phone: maskPhoneNumber(job.recipientPhone),
+      providerMessageId: result.providerMessageId,
+    });
+    return result;
+  } catch (err) {
+    clearTimeout(timeoutId);
+    const message = err instanceof Error ? err.message : String(err);
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+
+    if (isAbort) {
+      log.error("SMS send timed out", {
+        orderId: job.orderId,
+        phone: maskPhoneNumber(job.recipientPhone),
+        timeoutMs: smsTimeoutMs,
+      });
+      throw new Error(`SMS send timed out after ${smsTimeoutMs}ms`);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Parse Retry-After header value from 429 responses.
+ * Supports:
+ * - Seconds (numeric): "120" -> 120000ms
+ * - HTTP-date format: "Wed, 21 Oct 2025 07:28:00 GMT" -> delay until that time
+ *
+ * @param retryAfter - The Retry-After header value
+ * @returns Delay in milliseconds, or null if invalid
+ */
+export function parseRetryAfterHeader(retryAfter: string | undefined | null): number | null {
+  if (!retryAfter || typeof retryAfter !== 'string') {
+    return null;
+  }
+
+  const trimmed = retryAfter.trim();
+
+  // Try numeric seconds first
+  const seconds = Number(trimmed);
+  if (!Number.isNaN(seconds) && seconds >= 0) {
+    return seconds * 1000;
+  }
+
+  // Try HTTP-date format
+  const date = new Date(trimmed);
+  if (!Number.isNaN(date.getTime())) {
+    const delay = date.getTime() - Date.now();
+    return delay > 0 ? delay : null;
+  }
+
+  return null;
+}
+
+/**
+ * Configure SMS provider timeout.
+ * @param timeoutMs - Timeout in milliseconds
+ */
+export function setSmsTimeout(timeoutMs: number): void {
+  if (timeoutMs < 1000) {
+    throw new Error('Timeout must be at least 1000ms');
+  }
+  smsTimeoutMs = timeoutMs;
+  log.debug('SMS timeout configured', { timeoutMs });
+}
+
+/**
+ * Get current SMS timeout configuration.
+ * @returns Current timeout in milliseconds
+ */
+export function getSmsTimeout(): number {
+  return smsTimeoutMs;
 }
 
 /** Start the BullMQ consumer once. Returns null when Twilio is not configured. */

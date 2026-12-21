@@ -8,7 +8,9 @@
  *
  * `validateSsrfUrl` resolves DNS and verifies the resolved IP does not fall
  * into RFC 1918 (private), RFC 3927 (link-local), loopback, or cloud
- * metadata ranges. `dispatchWithSsrfProtection` then pins that exact IP for
+ * metadata ranges. IPv6 answers are fully parsed so that IPv4-mapped
+ * (::ffff:127.0.0.1), IPv4-compatible, NAT64 and 6to4 encodings of internal
+ * IPv4 addresses, plus fe80::/10 link-local, are rejected in any textual form. `dispatchWithSsrfProtection` then pins that exact IP for
  * the actual HTTP request and re-validates immediately before connecting —
  * closing the DNS-rebinding window between validation and dispatch, where a
  * hostname that resolved safely moments ago could have been repointed at a
@@ -41,7 +43,6 @@ export interface SsrfValidationResult {
 
 /** Cloud metadata endpoints shared across AWS/GCP/Azure/DigitalOcean (IPv4) and AWS IPv6. */
 const CLOUD_METADATA_IPV4 = new Set(["169.254.169.254", "169.254.170.2"]);
-const CLOUD_METADATA_IPV6_PATTERN = /^fd00:ec2::254$/i;
 
 function isLoopbackIPv4(ip: string): boolean {
   return ip === "127.0.0.1" || ip.startsWith("127.");
@@ -71,41 +72,118 @@ function isPrivateIPv4(ip: string): boolean {
   return false;
 }
 
-function isLoopbackIPv6(ip: string): boolean {
-  const normalized = ip.toLowerCase();
-  return normalized === "::1";
-}
+/**
+ * Parses any textual IPv6 form (compressed, expanded, upper/lower case,
+ * bracketed, zone-scoped, dotted-quad tail) into 8 16-bit hextets.
+ * Returns null for anything that is not a well-formed IPv6 literal.
+ */
+export function parseIPv6(raw: string): number[] | null {
+  let ip = raw.trim().toLowerCase();
+  if (ip.startsWith("[") && ip.endsWith("]")) ip = ip.slice(1, -1);
+  const zone = ip.indexOf("%");
+  if (zone !== -1) ip = ip.slice(0, zone);
+  if (!ip.includes(":")) return null;
 
-function isLinkLocalIPv6(ip: string): boolean {
-  return /^fe[89ab][0-9a-f]:/i.test(ip);
-}
-
-function isPrivateIPv6(ip: string): boolean {
-  const normalized = ip.toLowerCase();
-  if (normalized === "::") return true; // unspecified
-  if (/^f[cd][0-9a-f]{2}:/.test(normalized)) return true; // fc00::/7 — unique local
-
-  const mapped = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPrivateIPv4(mapped[1]);
-
-  return false;
-}
-
-/** Classifies a resolved IP into the first matching rejection reason, or undefined if public. */
-function classifyIp(ip: string, family: 4 | 6): SsrfRejectionReason | undefined {
-  if (family === 4) {
-    if (CLOUD_METADATA_IPV4.has(ip)) return "cloud_metadata";
-    if (isLoopbackIPv4(ip)) return "loopback";
-    if (isLinkLocalIPv4(ip)) return "link_local";
-    if (isPrivateIPv4(ip)) return "private_ip";
-    return undefined;
+  // Convert a trailing dotted-quad (e.g. ::ffff:127.0.0.1) into two hextets.
+  const dotted = ip.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (dotted) {
+    const octets = dotted.slice(2).map(Number);
+    if (octets.some((o) => o > 255)) return null;
+    ip =
+      dotted[1] +
+      ((octets[0] << 8) | octets[1]).toString(16) +
+      ":" +
+      ((octets[2] << 8) | octets[3]).toString(16);
   }
 
-  if (CLOUD_METADATA_IPV6_PATTERN.test(ip)) return "cloud_metadata";
-  if (isLoopbackIPv6(ip)) return "loopback";
-  if (isLinkLocalIPv6(ip)) return "link_local";
-  if (isPrivateIPv6(ip)) return "private_ip";
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+  const parseGroups = (part: string): number[] | null => {
+    if (part === "") return [];
+    const groups = part.split(":");
+    const out: number[] = [];
+    for (const g of groups) {
+      if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+      out.push(Number.parseInt(g, 16));
+    }
+    return out;
+  };
+
+  const head = parseGroups(halves[0]);
+  const tail = halves.length === 2 ? parseGroups(halves[1]) : [];
+  if (!head || !tail) return null;
+
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array<number>(missing).fill(0), ...tail];
+}
+
+function hextetsToIPv4(hi: number, lo: number): string {
+  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+}
+
+function classifyIPv4(ip: string): SsrfRejectionReason | undefined {
+  if (CLOUD_METADATA_IPV4.has(ip)) return "cloud_metadata";
+  if (isLoopbackIPv4(ip)) return "loopback";
+  if (isLinkLocalIPv4(ip)) return "link_local";
+  if (isPrivateIPv4(ip)) return "private_ip";
   return undefined;
+}
+
+/** fd00:ec2::254 — AWS IMDS over IPv6. */
+const CLOUD_METADATA_IPV6 = [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+
+function classifyIPv6(raw: string): SsrfRejectionReason | undefined {
+  const h = parseIPv6(raw);
+  if (!h) return "private_ip"; // malformed — fail closed
+
+  if (h.every((v, i) => v === CLOUD_METADATA_IPV6[i])) return "cloud_metadata";
+
+  const first80Zero = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+
+  // ::ffff:a.b.c.d — IPv4-mapped. The OS connects to the embedded IPv4, so
+  // classify that address (catches ::ffff:127.0.0.1, ::ffff:169.254.169.254 ...).
+  if (first80Zero && h[5] === 0xffff) return classifyIPv4(hextetsToIPv4(h[6], h[7]));
+
+  if (first80Zero && h[5] === 0) {
+    if (h[6] === 0 && h[7] === 0) return "private_ip"; // :: unspecified
+    if (h[6] === 0 && h[7] === 1) return "loopback"; // ::1
+    // ::a.b.c.d — deprecated IPv4-compatible; treat as the embedded IPv4.
+    return classifyIPv4(hextetsToIPv4(h[6], h[7])) ?? "private_ip";
+  }
+
+  // ::ffff:0:a.b.c.d — IPv4-translated (RFC 2765).
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return classifyIPv4(hextetsToIPv4(h[6], h[7])) ?? "private_ip";
+  }
+
+  // 64:ff9b::/96 — NAT64 well-known prefix embeds the target IPv4.
+  if (h[0] === 0x64 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return classifyIPv4(hextetsToIPv4(h[6], h[7]));
+  }
+
+  // 2002::/16 — 6to4 embeds an IPv4 in hextets 1-2.
+  if (h[0] === 0x2002) {
+    const reason = classifyIPv4(hextetsToIPv4(h[1], h[2]));
+    if (reason) return reason;
+  }
+
+  if ((h[0] & 0xffc0) === 0xfe80) return "link_local"; // fe80::/10
+  if ((h[0] & 0xffc0) === 0xfec0) return "private_ip"; // fec0::/10 — deprecated site-local
+  if ((h[0] & 0xfe00) === 0xfc00) return "private_ip"; // fc00::/7 — unique local
+  if ((h[0] & 0xff00) === 0xff00) return "private_ip"; // ff00::/8 — multicast
+
+  return undefined;
+}
+
+/**
+ * Classifies a resolved IP into the first matching rejection reason, or
+ * undefined if public. The literal itself decides the family: a resolver that
+ * labels "::ffff:10.0.0.1" as family 4 (or vice versa) cannot bypass checks.
+ */
+function classifyIp(ip: string, _family: 4 | 6): SsrfRejectionReason | undefined {
+  return ip.includes(":") ? classifyIPv6(ip) : classifyIPv4(ip);
 }
 
 export function isPrivateOrReservedIp(ip: string, family: 4 | 6): boolean {

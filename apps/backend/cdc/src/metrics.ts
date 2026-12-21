@@ -101,3 +101,140 @@ export function renderCdcPrometheus(metrics: CDCMetrics): string {
   lines.push(`delego_cdc_errors ${metrics.errors.length}`);
   return lines.join("\n") + "\n";
 }
+
+// ---------------------------------------------------------------------------
+// Soroban ledger lag
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_LEDGER_LAG_WARN_THRESHOLD = 100;
+export const DEFAULT_LEDGER_LAG_WARN_INTERVAL_MS = 60_000;
+
+/** Warning threshold in ledgers (env: CDC_LEDGER_LAG_WARN_THRESHOLD). */
+export function getLedgerLagWarnThreshold(): number {
+  const raw = Number.parseInt(process.env.CDC_LEDGER_LAG_WARN_THRESHOLD ?? "", 10);
+  return Number.isInteger(raw) && raw >= 0 ? raw : DEFAULT_LEDGER_LAG_WARN_THRESHOLD;
+}
+
+export interface LedgerLagSample {
+  contractId: string;
+  /** Latest ledger sequence reported by the Stellar network. */
+  latestLedger: number;
+  /** Last ledger sequence the indexer has checkpointed. */
+  checkpointLedger: number;
+  /** max(0, latestLedger - checkpointLedger). */
+  lag: number;
+  thresholdExceeded: boolean;
+  observedAt: string;
+}
+
+export interface LedgerLagGaugeOptions {
+  /** Lag (in ledgers) above which a warning is logged. Defaults to env / 100. */
+  thresholdLedgers?: number;
+  /** Minimum gap between repeat warnings while lag stays above threshold. */
+  warnIntervalMs?: number;
+  logger?: Logger;
+  now?: () => number;
+}
+
+export interface LedgerLagGauge {
+  readonly thresholdLedgers: number;
+  /** Set the gauge for a contract and log if above threshold. */
+  observe(contractId: string, latestLedger: number, checkpointLedger: number): LedgerLagSample;
+  get(contractId: string): LedgerLagSample | undefined;
+  all(): LedgerLagSample[];
+  reset(): void;
+}
+
+export function computeLedgerLag(latestLedger: number, checkpointLedger: number): number {
+  if (!Number.isFinite(latestLedger) || !Number.isFinite(checkpointLedger)) return 0;
+  return Math.max(0, Math.floor(latestLedger) - Math.floor(checkpointLedger));
+}
+
+export function createLedgerLagGauge(options: LedgerLagGaugeOptions = {}): LedgerLagGauge {
+  const logger = options.logger ?? createLogger("cdc:ledger-lag", process.env.LOG_LEVEL ?? "info");
+  const thresholdLedgers = options.thresholdLedgers ?? getLedgerLagWarnThreshold();
+  const warnIntervalMs = options.warnIntervalMs ?? DEFAULT_LEDGER_LAG_WARN_INTERVAL_MS;
+  const now = options.now ?? Date.now;
+
+  const samples = new Map<string, LedgerLagSample>();
+  const lastWarnAt = new Map<string, number>();
+
+  return {
+    thresholdLedgers,
+
+    observe(contractId, latestLedger, checkpointLedger) {
+      const lag = computeLedgerLag(latestLedger, checkpointLedger);
+      const thresholdExceeded = lag > thresholdLedgers;
+      const ts = now();
+      const sample: LedgerLagSample = {
+        contractId,
+        latestLedger,
+        checkpointLedger,
+        lag,
+        thresholdExceeded,
+        observedAt: new Date(ts).toISOString(),
+      };
+      const previous = samples.get(contractId);
+      samples.set(contractId, sample);
+
+      if (thresholdExceeded) {
+        const last = lastWarnAt.get(contractId);
+        // Warn on crossing the threshold, then at most once per interval.
+        if (!previous?.thresholdExceeded || last === undefined || ts - last >= warnIntervalMs) {
+          lastWarnAt.set(contractId, ts);
+          logger.warn("Soroban indexer ledger lag above threshold", {
+            contractId,
+            lag,
+            thresholdLedgers,
+            latestLedger,
+            checkpointLedger,
+          });
+        }
+      } else if (previous?.thresholdExceeded) {
+        lastWarnAt.delete(contractId);
+        logger.info("Soroban indexer ledger lag recovered", { contractId, lag, thresholdLedgers });
+      }
+
+      return sample;
+    },
+
+    get(contractId) {
+      return samples.get(contractId);
+    },
+
+    all() {
+      return [...samples.values()];
+    },
+
+    reset() {
+      samples.clear();
+      lastWarnAt.clear();
+    },
+  };
+}
+
+let defaultLedgerLagGauge: LedgerLagGauge | undefined;
+
+/** Process-wide gauge shared by indexers and the /metrics endpoint. */
+export function getDefaultLedgerLagGauge(): LedgerLagGauge {
+  if (!defaultLedgerLagGauge) defaultLedgerLagGauge = createLedgerLagGauge();
+  return defaultLedgerLagGauge;
+}
+
+function escapeLabel(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+}
+
+/** Prometheus text for the ledger lag gauge. */
+export function renderLedgerLagPrometheus(gauge: LedgerLagGauge): string {
+  const lines: string[] = [
+    `# HELP delego_cdc_soroban_ledger_lag Ledgers between the latest Stellar ledger and the last indexed checkpoint`,
+    `# TYPE delego_cdc_soroban_ledger_lag gauge`,
+  ];
+  for (const s of gauge.all()) {
+    lines.push(`delego_cdc_soroban_ledger_lag{contract_id="${escapeLabel(s.contractId)}"} ${s.lag}`);
+  }
+  lines.push(`# TYPE delego_cdc_soroban_ledger_lag_threshold gauge`);
+  lines.push(`delego_cdc_soroban_ledger_lag_threshold ${gauge.thresholdLedgers}`);
+  return lines.join("\n") + "\n";
+}

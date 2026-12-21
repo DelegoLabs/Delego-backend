@@ -103,7 +103,7 @@ export {
 
 export { calculateTax, computeTaxAmount } from "./tax/engine.js";
 export { validateTaxCalculationParams } from "./tax/validation.js";
-export { isValidVatId } from "./tax/vatId.js";
+export { isValidVatId, isValidVatId as validateVatIdFormat } from "./tax/vatId.js";
 export type { TaxCalculationParams, TaxCalculationResult } from "@delegolabs/types";
 
 // ─── #45 Escrow Auto-Release on Delivery Confirmation ──────────────────────

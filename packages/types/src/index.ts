@@ -4,7 +4,13 @@
  */
 
 export * from "./audit.js";
-export * from "./audit-chain.js";
+export type {
+  AuditLogChainEntry,
+  AuditLogChainInput,
+  ChainVerificationResult,
+  MerkleRootResult,
+  MerklePublisherConfig,
+} from "./audit-chain.js";
 export * from "./assets.js";
 export * from "./user.js";
 export * from "./delegation.js";
@@ -84,6 +90,7 @@ export * from "./schemas.js";
 export * from "./merchant-profile.js";
 export * from "./storefront.js";
 export * from "./shipping.js";
+export * from "./tax.js";
 export type {
   AnalyticsTimeBucket,
   MerchantSalesAggregate,
