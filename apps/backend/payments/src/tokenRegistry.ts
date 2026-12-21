@@ -26,6 +26,7 @@ export interface TokenPrice {
 export interface TokenRegistryEntry {
   metadata: TokenMetadata;
   price?: TokenPrice;
+  priceUpdatedAt?: number;
   lastMetadataUpdate: number;
   lastPriceUpdate: number;
 }
@@ -72,13 +73,16 @@ export class TokenRegistry {
   private tokens: Map<string, TokenRegistryEntry> = new Map();
   private cacheTtlMs: number;
   private priceCacheTtlMs: number;
+  private maxPriceAgeMs: number;
 
   constructor(
     cacheTtlMs: number = 24 * 60 * 60 * 1000, // 24 hours
-    priceCacheTtlMs: number = 5 * 60 * 1000 // 5 minutes
+    priceCacheTtlMs: number = 5 * 60 * 1000, // 5 minutes
+    maxPriceAgeMs: number = 10 * 60 * 1000 // 10 minutes default max age
   ) {
     this.cacheTtlMs = cacheTtlMs;
     this.priceCacheTtlMs = priceCacheTtlMs;
+    this.maxPriceAgeMs = maxPriceAgeMs;
     this.initializeDefaultTokens();
   }
 
@@ -132,6 +136,7 @@ export class TokenRegistry {
     }
 
     entry.price = price;
+    entry.priceUpdatedAt = Date.now();
     entry.lastPriceUpdate = Date.now();
     log.info("Updated token price", { symbol, priceInUsd: price.priceInUsd });
   }
@@ -148,6 +153,32 @@ export class TokenRegistry {
     return this.tokens.has(symbol.toUpperCase());
   }
 
+  /**
+   * Get the age of the cached price for a token in milliseconds.
+   * Returns null if no price is set.
+   */
+  async getTokenPriceAge(symbol: string): Promise<number | null> {
+    const entry = this.tokens.get(symbol.toUpperCase());
+    if (!entry?.priceUpdatedAt) {
+      return null;
+    }
+    return Date.now() - entry.priceUpdatedAt;
+  }
+
+  /**
+   * Set a new max price age. This affects the default behavior of convertAmount.
+   */
+  setMaxPriceAge(maxAgeMs: number): void {
+    this.maxPriceAgeMs = maxAgeMs;
+  }
+
+  /**
+   * Get the current max price age setting.
+   */
+  getMaxPriceAge(): number {
+    return this.maxPriceAgeMs;
+  }
+
   async getTokenDecimals(symbol: string): Promise<number | null> {
     const metadata = await this.getTokenMetadata(symbol);
     return metadata?.decimals ?? null;
@@ -156,14 +187,40 @@ export class TokenRegistry {
   async convertAmount(
     amount: string,
     fromSymbol: string,
-    toSymbol: string
-  ): Promise<{ amount: string; rate: number } | null> {
-    const fromPrice = await this.getTokenPrice(fromSymbol);
-    const toPrice = await this.getTokenPrice(toSymbol);
+    toSymbol: string,
+    options?: { maxAgeMs?: number; rejectStale?: boolean }
+  ): Promise<{ amount: string; rate: number; stale?: boolean; priceAgeMs?: number } | null> {
+    const maxAgeMs = options?.maxAgeMs ?? this.maxPriceAgeMs;
+    const rejectStale = options?.rejectStale ?? false;
+    const now = Date.now();
 
-    if (!fromPrice || !toPrice) {
+    const fromEntry = this.tokens.get(fromSymbol.toUpperCase());
+    const toEntry = this.tokens.get(toSymbol.toUpperCase());
+
+    if (!fromEntry?.price || !toEntry?.price) {
       return null;
     }
+
+    // Check price freshness
+    const fromPriceAge = fromEntry.priceUpdatedAt ? now - fromEntry.priceUpdatedAt : Infinity;
+    const toPriceAge = toEntry.priceUpdatedAt ? now - toEntry.priceUpdatedAt : Infinity;
+    const maxPriceAge = Math.max(fromPriceAge, toPriceAge);
+
+    const isStale = maxPriceAge > maxAgeMs;
+
+    if (rejectStale && isStale) {
+      log.warn("Stale price rejected", {
+        fromSymbol,
+        toSymbol,
+        fromPriceAgeMs: fromPriceAge,
+        toPriceAgeMs: toPriceAge,
+        maxAgeMs,
+      });
+      return null;
+    }
+
+    const fromPrice = fromEntry.price;
+    const toPrice = toEntry.price;
 
     const fromAmount = parseFloat(amount);
     const rate = fromPrice.priceInUsd / toPrice.priceInUsd;
@@ -172,6 +229,8 @@ export class TokenRegistry {
     return {
       amount: convertedAmount.toString(),
       rate,
+      stale: isStale,
+      priceAgeMs: maxPriceAge,
     };
   }
 }

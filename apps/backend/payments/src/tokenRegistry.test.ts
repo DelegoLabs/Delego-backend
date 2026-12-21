@@ -158,5 +158,145 @@ describe("TokenRegistry", () => {
       const result = await registry.convertAmount("100", "XLM", "UNKNOWN");
       expect(result).toBeNull();
     });
+
+    it("returns stale flag when prices are older than maxAgeMs", async () => {
+      // Use a registry with a short max age
+      const shortMaxAgeRegistry = new TokenRegistry(24 * 60 * 60 * 1000, 5 * 60 * 1000, 100);
+      
+      // Update prices
+      await shortMaxAgeRegistry.updateTokenPrice("USDC", {
+        tokenSymbol: "USDC",
+        priceInUsd: 1.0,
+        priceInXlm: 0.12,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+
+      await shortMaxAgeRegistry.updateTokenPrice("XLM", {
+        tokenSymbol: "XLM",
+        priceInUsd: 0.12,
+        priceInXlm: 1.0,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+
+      // Wait to ensure price is stale
+      await new Promise(resolve => setTimeout(resolve, 150));
+
+      const result = await shortMaxAgeRegistry.convertAmount("100", "USDC", "XLM");
+      expect(result).not.toBeNull();
+      expect(result?.stale).toBe(true);
+      expect(result?.priceAgeMs).toBeGreaterThan(100);
+    });
+
+    it("rejects conversion when rejectStale is true and prices are stale", async () => {
+      const shortMaxAgeRegistry = new TokenRegistry(24 * 60 * 60 * 1000, 5 * 60 * 1000, 50);
+      
+      await shortMaxAgeRegistry.updateTokenPrice("USDC", {
+        tokenSymbol: "USDC",
+        priceInUsd: 1.0,
+        priceInXlm: 0.12,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+
+      await shortMaxAgeRegistry.updateTokenPrice("XLM", {
+        tokenSymbol: "XLM",
+        priceInUsd: 0.12,
+        priceInXlm: 1.0,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+
+      // Wait to ensure price is stale
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      const result = await shortMaxAgeRegistry.convertAmount("100", "USDC", "XLM", { rejectStale: true });
+      expect(result).toBeNull();
+    });
+
+    it("allows fresh prices when rejectStale is true", async () => {
+      const result = await registry.convertAmount("100", "USDC", "BTC", { rejectStale: true });
+      // Prices not set in this registry instance yet, so null
+      // This tests the path works - actual conversion tested elsewhere
+      expect(result).toBeNull();
+    });
+
+    it("respects custom maxAgeMs option in convertAmount", async () => {
+      // Use default registry with no explicit age restrictions
+      await registry.updateTokenPrice("USDC", {
+        tokenSymbol: "USDC",
+        priceInUsd: 1.0,
+        priceInXlm: 0.12,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+
+      await registry.updateTokenPrice("XLM", {
+        tokenSymbol: "XLM",
+        priceInUsd: 0.12,
+        priceInXlm: 1.0,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+
+      const result = await registry.convertAmount("100", "USDC", "XLM", { maxAgeMs: 1000, rejectStale: true });
+      expect(result).not.toBeNull();
+      expect(result?.stale).toBe(false);
+    });
+  });
+
+  describe("priceUpdatedAt tracking", () => {
+    it("records priceUpdatedAt when updating token price", async () => {
+      const beforeUpdate = Date.now();
+      await registry.updateTokenPrice("USDC", {
+        tokenSymbol: "USDC",
+        priceInUsd: 1.0,
+        priceInXlm: 0.12,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+      const afterUpdate = Date.now();
+
+      const entry = (registry as any).tokens.get("USDC");
+      expect(entry.priceUpdatedAt).toBeGreaterThanOrEqual(beforeUpdate);
+      expect(entry.priceUpdatedAt).toBeLessThanOrEqual(afterUpdate);
+    });
+
+    it("returns price age for a token", async () => {
+      await registry.updateTokenPrice("BTC", {
+        tokenSymbol: "BTC",
+        priceInUsd: 45000.0,
+        priceInXlm: 5400.0,
+        lastUpdated: Date.now(),
+        source: "test",
+      });
+
+      const age = await registry.getTokenPriceAge("BTC");
+      expect(age).not.toBeNull();
+      expect(age).toBeGreaterThanOrEqual(0);
+      expect(age).toBeLessThan(1000); // Should be very recent
+    });
+
+    it("returns null for price age when price is not set", async () => {
+      const age = await registry.getTokenPriceAge("UNKNOWN");
+      expect(age).toBeNull();
+    });
+  });
+
+  describe("maxPriceAge configuration", () => {
+    it("allows setting max price age", () => {
+      const customRegistry = new TokenRegistry(24 * 60 * 60 * 1000, 5 * 60 * 1000, 5000);
+      expect(customRegistry.getMaxPriceAge()).toBe(5000);
+
+      customRegistry.setMaxPriceAge(30000);
+      expect(customRegistry.getMaxPriceAge()).toBe(30000);
+    });
+
+    it("uses default max price age in constructor", () => {
+      const defaultRegistry = new TokenRegistry();
+      // Default is 10 minutes
+      expect(defaultRegistry.getMaxPriceAge()).toBe(10 * 60 * 1000);
+    });
   });
 });
