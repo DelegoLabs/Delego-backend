@@ -11,6 +11,7 @@ import type {
   DeliveryStateEvent,
   NormalizedDeliveryStatus,
 } from "@delegolabs/types";
+import { generateId } from "../id.js";
 import { RedisStreamManager } from "../redis/streams.js";
 
 export const CARRIER_DELIVERY_STREAM = "stream:carrier:delivery_events";
@@ -321,7 +322,7 @@ export class DHLWebhookParser implements CarrierParser {
  */
 export class CarrierWebhookNormalizer {
   private readonly parsers = new Map<CanonicalCarrier, CarrierParser>();
-  readonly streamManager?: RedisStreamManager<DeliveryStateEvent>;
+  private readonly streamManager?: RedisStreamManager<DeliveryStateEvent>;
 
   constructor(options?: {
     redisClient?: any;
@@ -371,8 +372,40 @@ export class CarrierWebhookNormalizer {
   normalize(carrier: CanonicalCarrier, rawPayload: Record<string, unknown>): CarrierWebhookPayload {
     const parser = this.parsers.get(carrier);
     if (!parser) {
-      throw new Error(`No parser registered for carrier: ${carrier}`);
+      throw new Error(`Unsupported carrier: ${carrier}`);
     }
     return parser.parse(rawPayload);
+  }
+
+  /**
+   * Normalizes a carrier webhook payload and publishes the resulting event to
+   * the delivery stream. Without a stream manager the event is only returned.
+   * Rejects if the payload cannot be normalized or publishing fails.
+   */
+  async ingestAndPublish(
+    carrier: CanonicalCarrier,
+    rawPayload: Record<string, unknown>,
+    metadata?: Record<string, unknown>
+  ): Promise<DeliveryStateEvent> {
+    const event: DeliveryStateEvent = {
+      ...this.normalize(carrier, rawPayload),
+      eventId: generateId("delv_"),
+      timestamp: new Date().toISOString(),
+      ...(metadata ? { metadata } : {}),
+    };
+
+    if (this.streamManager) {
+      await this.streamManager.publish(
+        `delivery.${event.carrier}.${event.normalizedStatus}`,
+        event,
+        {
+          carrier: event.carrier,
+          trackingNumber: event.trackingNumber,
+          status: event.normalizedStatus,
+        }
+      );
+    }
+
+    return event;
   }
 }
