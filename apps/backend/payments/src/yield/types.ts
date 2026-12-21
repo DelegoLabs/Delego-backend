@@ -54,4 +54,16 @@ export interface BlendYieldConfig {
   assetAddress: string;
   rpcUrl: string;
   networkPassphrase: string;
+  /** Timeout for RPC calls in milliseconds */
+  rpcTimeoutMs?: number;
+  /** Maximum acceptable staleness for APY readings in milliseconds */
+  apyStalenessThresholdMs?: number;
+}
+
+/** APY reading from Blend RPC */
+export interface ApyReading {
+  apy: number;
+  fetchedAt: string;
+  isValid: boolean;
+  error?: string;
 }

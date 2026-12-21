@@ -30,6 +30,8 @@ export interface SmsSendRequest {
   /** E.164 phone number, e.g. "+2348012345678". */
   to: string;
   body: string;
+  /** Optional AbortSignal for timeout support */
+  signal?: AbortSignal;
 }
 
 export interface SmsSendResult {
