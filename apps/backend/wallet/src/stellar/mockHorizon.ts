@@ -5,7 +5,8 @@
  * Activated when NODE_ENV === 'test' or MOCK_HORIZON === 'true'.
  */
 
-import type { Horizon } from "@stellar/stellar-sdk";
+import { Horizon, NotFoundError } from "@stellar/stellar-sdk";
+import type { FeeBumpTransaction, Transaction } from "@stellar/stellar-sdk";
 import { createLogger } from "@delegolabs/utils";
 
 export { isMockModeEnabled } from "../../stellar/networkConfig.js";
@@ -111,6 +112,7 @@ function generateMockHash(): string {
  */
 export class MockHorizonServer {
   private readonly baseUrl: string;
+  private lastLoadedAccount: string | null = null;
 
   constructor(horizonUrl: string = "mock://horizon") {
     this.baseUrl = horizonUrl;
@@ -124,6 +126,7 @@ export class MockHorizonServer {
   async loadAccount(address: string): Promise<Horizon.AccountResponse> {
     const normalized = address.toUpperCase();
     const state = getOrCreateAccount(normalized);
+    this.lastLoadedAccount = normalized;
 
     log.debug("Mock loadAccount", { address: normalized, sequence: state.sequence.toString() });
 
@@ -158,21 +161,30 @@ export class MockHorizonServer {
       ],
       data: {},
       paging_token: "",
-    } as Horizon.AccountResponse;
+    } as unknown as Horizon.AccountResponse;
   }
 
   /**
    * Submit a transaction - returns a mock successful result.
    */
-  async submitTransaction(tx: Horizon.BaseBuilder | string): Promise<Horizon.SubmitTransactionResponse> {
+  async submitTransaction(
+    tx: Transaction | FeeBumpTransaction | string,
+  ): Promise<Horizon.HorizonApi.SubmitTransactionResponse> {
     const hash = generateMockHash();
     const ledger = DEFAULT_LEDGER + mockTransactions.size + 1;
 
-    // If tx is a TransactionBuilder, we can extract the source account and increment sequence
+    // Extract source account from Transaction/FeeBumpTransaction, or fall back to last loaded account
     let sourceAccount: string | undefined;
-    if (typeof tx !== "string" && "source" in tx) {
-      // @ts-ignore - accessing internal property
-      sourceAccount = tx.source?.accountId?.() || tx.source?.account_id?.();
+    if (typeof tx !== "string") {
+      if ("source" in tx) {
+        const src = (tx as { source?: string | { accountId?: () => string; account_id?: () => string } }).source;
+        sourceAccount = typeof src === "string" ? src : src?.accountId?.() || src?.account_id?.();
+      } else if ("feeSource" in tx && typeof tx.feeSource === "string") {
+        sourceAccount = tx.feeSource;
+      }
+    }
+    if (!sourceAccount && this.lastLoadedAccount) {
+      sourceAccount = this.lastLoadedAccount;
     }
 
     if (sourceAccount) {
@@ -184,13 +196,13 @@ export class MockHorizonServer {
       });
     }
 
-    const result: Horizon.SubmitTransactionResponse = {
+    const result: Horizon.HorizonApi.SubmitTransactionResponse = {
       hash,
       ledger,
       envelope_xdr: typeof tx === "string" ? tx : "mock_envelope_xdr",
       result_xdr: "mock_result_xdr",
       result_meta_xdr: "mock_result_meta_xdr",
-      fee_meta_xdr: "mock_fee_meta_xdr",
+      paging_token: "",
       successful: true,
     };
 
@@ -205,12 +217,12 @@ export class MockHorizonServer {
    */
   transactions(): {
     transaction: (hash: string) => {
-      call: () => Promise<Horizon.TransactionResponse>;
+      call: () => Promise<Horizon.HorizonApi.TransactionResponse>;
     };
   } {
     return {
       transaction: (hash: string) => ({
-        call: async (): Promise<Horizon.TransactionResponse> => {
+        call: async (): Promise<Horizon.HorizonApi.TransactionResponse> => {
           const mockTx = mockTransactions.get(hash);
           if (mockTx) {
             return {
@@ -232,11 +244,14 @@ export class MockHorizonServer {
               valid_after: null,
               valid_before: null,
               paging_token: "",
-            } as Horizon.TransactionResponse;
+            } as unknown as Horizon.HorizonApi.TransactionResponse;
           }
 
           // Return 404-like response for unknown transactions
-          throw new Horizon.NotFoundError(`Transaction ${hash} not found`);
+          throw new NotFoundError(`Transaction ${hash} not found`, {
+            status: 404,
+            statusText: "Not Found",
+          });
         },
       }),
     };
@@ -256,8 +271,8 @@ export class MockHorizonServer {
   } {
     return {
       forAccount: (address: string) => ({
-        limit: (n: number) => ({
-          order: (dir: string) => ({
+        limit: (_n: number) => ({
+          order: (_dir: string) => ({
             call: async (): Promise<MockPaymentsResult> => {
               const normalized = address.toUpperCase();
               const hasPending = mockPendingTransactions.has(normalized);
@@ -301,12 +316,12 @@ export class MockHorizonServer {
   paths(): {
     strictReceive: (sourceAssets: string[], destinationAsset: any, destinationAmount: string) => {
       call: () => Promise<{
-        _embedded: { records: Horizon.PathRecord[] };
+        _embedded: { records: Horizon.ServerApi.PaymentPathRecord[] };
       }>;
     };
   } {
     return {
-      strictReceive: (sourceAssets: string[], destinationAsset: any, destinationAmount: string) => ({
+      strictReceive: (_sourceAssets: string[], _destinationAsset: any, _destinationAmount: string) => ({
         call: async () => ({
           _embedded: { records: [] },
         }),
@@ -338,7 +353,7 @@ export class MockHorizonServer {
     return {
       forCode: (code: string) => ({
         forIssuer: (issuer: string) => ({
-          limit: (n: number) => ({
+          limit: (_n: number) => ({
             call: async () => ({
               records: [
                 {
