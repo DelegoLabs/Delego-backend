@@ -59,8 +59,9 @@ export function truncateToPeriod(date: Date, groupBy: RevenueGroupBy): Date {
     }
     case "month":
       return new Date(Date.UTC(y, m, 1));
+    default:
+      return assertNever(groupBy);
   }
-  return assertNever(groupBy);
 }
 
 export function addPeriods(periodStart: Date, groupBy: RevenueGroupBy, count: number): Date {
@@ -74,8 +75,9 @@ export function addPeriods(periodStart: Date, groupBy: RevenueGroupBy, count: nu
       return new Date(Date.UTC(y, m, d + 7 * count));
     case "month":
       return new Date(Date.UTC(y, m + count, 1));
+    default:
+      return assertNever(groupBy);
   }
-  return assertNever(groupBy);
 }
 
 /** Period starts covering [startDate, endDate], both ends expanded to whole periods. */
