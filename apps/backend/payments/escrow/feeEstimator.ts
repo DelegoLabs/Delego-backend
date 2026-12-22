@@ -307,7 +307,7 @@ export function invalidateFeeCache(): void {
  */
 export function setSurgePricingConfig(config: Partial<SurgePricingConfig>): void {
   surgeConfig = { ...surgeConfig, ...config };
-  log.debug("Surge pricing config updated", surgeConfig);
+  log.debug("Surge pricing config updated", { ...surgeConfig });
 }
 
 /**
