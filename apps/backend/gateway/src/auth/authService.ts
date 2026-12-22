@@ -283,7 +283,7 @@ export async function revokeAllSessions(
       pipeline.del(key);
     }
     const results = await pipeline.exec();
-    sessionsRevokedCount = results?.filter(([, err]) => !err).length ?? 0;
+    sessionsRevokedCount = results?.filter(([err]) => !err).length ?? 0;
   }
 
   const revokedAt = new Date().toISOString();

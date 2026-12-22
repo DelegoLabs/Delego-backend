@@ -7,18 +7,21 @@
  * no TOML is published. Resolution results are cached in Redis (with an
  * in-memory safety net) to keep API latency low.
  */
-import { Horizon, StellarToml } from "@stellar/stellar-sdk";
+import { StellarToml } from "@stellar/stellar-sdk";
 import { createLogger } from "@delegolabs/utils";
 import type { AssetMetadata } from "@delegolabs/types";
 import { getStellarConfig, readAssetServiceConfig } from "./config.js";
 import { assetKey, isNativeCode } from "./utils.js";
 import { getRedisConnection } from "../queue/txQueue.js";
-import { createHorizonServer } from "../stellar/mockHorizon.js";
+import {
+  createHorizonServer,
+  type HorizonServer,
+} from "../stellar/mockHorizon.js";
 
 const log = createLogger("wallet:assets:metadata", process.env.LOG_LEVEL ?? "info");
 
 export interface MetadataResolverDeps {
-  server?: Horizon.Server;
+  server?: HorizonServer;
   /** Override network access for tests. */
   resolveToml?: (domain: string) => Promise<StellarToml.Api.StellarToml>;
 }
@@ -49,7 +52,7 @@ export async function getIssuerHomeDomain(
   issuer: string,
   deps: MetadataResolverDeps = {},
 ): Promise<string | null> {
-  const { horizonUrl } = getHorizonUrl();
+  const { horizonUrl } = getStellarConfig();
   const server = deps.server ?? createHorizonServer(horizonUrl);
   try {
     const account = await server.accounts().accountId(issuer).call();
@@ -62,11 +65,6 @@ export async function getIssuerHomeDomain(
     });
     return null;
   }
-}
-
-function getHorizonUrl(): { horizonUrl: string } {
-  const { horizonUrl } = getStellarConfig();
-  return { horizonUrl };
 }
 
 function toMetadata(
@@ -117,7 +115,7 @@ export async function resolveSep1Metadata(
   issuer: string,
   deps: MetadataResolverDeps = {},
 ): Promise<AssetMetadata | null> {
-  const { horizonUrl } = getHorizonUrl();
+  const { horizonUrl } = getStellarConfig();
   const server = deps.server ?? createHorizonServer(horizonUrl);
   const homeDomain = await getIssuerHomeDomain(issuer, { server });
   if (!homeDomain) return null;

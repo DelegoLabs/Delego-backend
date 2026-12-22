@@ -205,6 +205,21 @@ export class TransactionHealer {
       };
     }
 
+    // Track every heal attempt so failures and retries share one cap
+    const newRetryCount = retryCount + 1;
+    const attemptsKey = `${HEAL_ATTEMPTS_KEY}${jobId}`;
+    await this.redis.incr(attemptsKey);
+    await this.redis.expire(attemptsKey, 3600);
+
+    const updatedCandidate: StuckTxCandidate = {
+      ...candidate,
+      retryCount: newRetryCount,
+    };
+    await this.redis.set(
+      `${STUCK_TX_KEY}${jobId}`,
+      JSON.stringify(updatedCandidate),
+    );
+
     // Query Horizon for the current account sequence
     const server = isMockModeEnabled() ? createHorizonServer(this.config.horizonUrl) : new Horizon.Server(this.config.horizonUrl);
     let currentSequence: string;
@@ -216,7 +231,7 @@ export class TransactionHealer {
         jobId,
         healed: false,
         reason: `Failed to load account from Horizon: ${err instanceof Error ? err.message : String(err)}`,
-        retryCount,
+        retryCount: newRetryCount,
       };
     }
 
@@ -232,25 +247,9 @@ export class TransactionHealer {
         jobId,
         healed: true,
         reason: "Sequence advanced past expected — transaction likely confirmed or superseded",
-        retryCount,
+        retryCount: newRetryCount,
       };
     }
-
-    // Sequence gap detected — increment retry and update candidate
-    const newRetryCount = retryCount + 1;
-    const attemptsKey = `${HEAL_ATTEMPTS_KEY}${jobId}`;
-    await this.redis.incr(attemptsKey);
-    await this.redis.expire(attemptsKey, 3600);
-
-    // Update the stuck candidate with new retry count
-    const updatedCandidate: StuckTxCandidate = {
-      ...candidate,
-      retryCount: newRetryCount,
-    };
-    await this.redis.set(
-      `${STUCK_TX_KEY}${jobId}`,
-      JSON.stringify(updatedCandidate),
-    );
 
     this.log.info("Resubmitting transaction with fresh sequence", {
       jobId,

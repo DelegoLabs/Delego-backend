@@ -75,6 +75,7 @@ export interface PartialRefundProposalStore {
   create(input: CreatePartialRefundOfferInput): Promise<PartialRefundOffer>;
   findById(id: string): Promise<PartialRefundOffer | null>;
   findByOrderId(orderId: string): Promise<PartialRefundOffer[]>;
+  findAll(): Promise<PartialRefundOffer[]>;
   update(id: string, patch: Partial<PartialRefundOffer>): Promise<PartialRefundOffer>;
 }
 
@@ -98,6 +99,7 @@ export class InMemoryPartialRefundProposalStore implements PartialRefundProposal
   }
   async findById(id: string): Promise<PartialRefundOffer | null> { const p = this.m.get(id); return p ? { ...p } : null; }
   async findByOrderId(orderId: string): Promise<PartialRefundOffer[]> { return Array.from(this.m.values()).filter((p) => p.orderId === orderId).map((p) => ({ ...p })); }
+  async findAll(): Promise<PartialRefundOffer[]> { return Array.from(this.m.values()).map((p) => ({ ...p })); }
   async update(id: string, patch: Partial<PartialRefundOffer>): Promise<PartialRefundOffer> {
     const p = this.m.get(id); if (!p) throw new ProposalNotFoundError(id);
     const u = { ...p, ...patch, updatedAt: new Date().toISOString() }; this.m.set(id, u); return { ...u };
@@ -147,6 +149,10 @@ export class PostgresPartialRefundProposalStore implements PartialRefundProposal
   }
   async findByOrderId(orderId: string): Promise<PartialRefundOffer[]> {
     const { rows } = await getPgPool().query<ProposalRow>(`SELECT * FROM dispute_partial_refund_proposals WHERE order_id = $1 ORDER BY created_at DESC`, [orderId]);
+    return rows.map(toOffer);
+  }
+  async findAll(): Promise<PartialRefundOffer[]> {
+    const { rows } = await getPgPool().query<ProposalRow>(`SELECT * FROM dispute_partial_refund_proposals ORDER BY created_at DESC`);
     return rows.map(toOffer);
   }
   async update(id: string, patch: Partial<PartialRefundOffer>): Promise<PartialRefundOffer> {
@@ -257,8 +263,7 @@ export async function expireStaleNegotiations(now: Date): Promise<Array<{ propos
   const cutoffTime = now.getTime();
   const expiredResults: Array<{ proposalId: string; orderId: string; status: string; expiredAt: string }> = [];
 
-  // Get all orders with active proposals (scan limited by existing data patterns)
-  const allProposals = await getAllProposals();
+  const allProposals = await store.findAll();
   const activeProposals = allProposals.filter(
     (p) => (p.status === "proposed" || p.status === "countered") && new Date(p.expiresAt).getTime() <= cutoffTime
   );
@@ -292,24 +297,6 @@ export async function expireStaleNegotiations(now: Date): Promise<Array<{ propos
   }
 
   return expiredResults;
-}
-
-/**
- * Helper to get all proposals (abstracted for different store implementations)
- * This scans known orders or uses a store-specific method
- */
-async function getAllProposals(): Promise<PartialRefundOffer[]> {
-  // For in-memory store, iterate all; for postgres, this would be a query
-  if (store instanceof InMemoryPartialRefundProposalStore) {
-    const proposals: PartialRefundOffer[] = [];
-    for (const p of (store as any).m.values()) {
-      proposals.push({ ...p });
-    }
-    return proposals;
-  }
-  // For postgres, we'd typically query by status; fallback to empty for now
-  // In production, add a findAll() method to the store interface
-  return [];
 }
 
 async function dispatchSplitDisbursement(p: PartialRefundOffer): Promise<void> {

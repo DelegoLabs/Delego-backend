@@ -7,7 +7,7 @@
 
 import { sequelize } from "../db.js";
 import { QueryTypes } from "sequelize";
-import { createLogger, sumDecimalStrings, type Logger } from "@delegolabs/utils";
+import { createLogger, type Logger } from "@delegolabs/utils";
 import type {
   MerchantAnalyticsQuery,
   MerchantAnalyticsResponse,
@@ -16,6 +16,37 @@ import type {
 } from "@delegolabs/types";
 
 const log = createLogger("analytics:merchantService", process.env.LOG_LEVEL ?? "info");
+
+/** Sums decimal strings exactly using BigInt (no floating point precision loss). */
+function sumDecimalStrings(values: readonly string[]): string {
+  const parsed = values.map((value) => {
+    const trimmed = String(value ?? "0").trim() || "0";
+    if (!/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      throw new Error(`Invalid decimal amount string: ${JSON.stringify(value)}`);
+    }
+    const negative = trimmed.startsWith("-");
+    const unsigned = negative ? trimmed.slice(1) : trimmed;
+    const [whole, fraction = ""] = unsigned.split(".");
+    return { negative, whole, fraction };
+  });
+
+  const scale = parsed.reduce((max, part) => Math.max(max, part.fraction.length), 0);
+  let total = 0n;
+  for (const part of parsed) {
+    const magnitude = BigInt(part.whole + part.fraction.padEnd(scale, "0"));
+    total += part.negative ? -magnitude : magnitude;
+  }
+
+  if (scale === 0) return total.toString();
+
+  const negative = total < 0n;
+  const abs = negative ? -total : total;
+  const digits = abs.toString().padStart(scale + 1, "0");
+  const whole = digits.slice(0, digits.length - scale);
+  const fraction = digits.slice(digits.length - scale).replace(/0+$/, "");
+  const unsigned = fraction ? `${whole}.${fraction}` : whole;
+  return negative && unsigned !== "0" ? `-${unsigned}` : unsigned;
+}
 
 /** Formats an exact decimal string to 2 fraction digits without floating point. */
 function formatFixed2(value: string): string {
@@ -70,10 +101,13 @@ export class MerchantAnalyticsService {
     try {
       const rows = await sequelize.query<{
         bucket: Date | string;
-        merchantId: string;
-        volume: string;
-        orderCount: number;
-        avgOrderValue: string;
+        merchantId?: string;
+        merchant_id?: string;
+        volume?: string | number | null;
+        orderCount?: number | string | null;
+        order_count?: number | string | null;
+        avgOrderValue?: string | number | null;
+        avg_order_value?: string | number | null;
       }>(
         `
         SELECT
@@ -95,13 +129,17 @@ export class MerchantAnalyticsService {
         }
       );
 
-      const aggregates: MerchantSalesAggregate[] = rows.map((r) => ({
-        bucket: r.bucket instanceof Date ? r.bucket.toISOString() : String(r.bucket),
-        merchantId: r.merchantId,
-        volume: r.volume || "0",
-        orderCount: Number(r.orderCount || 0),
-        avgOrderValue: r.avgOrderValue || "0",
-      }));
+      const aggregates: MerchantSalesAggregate[] = rows.map((r) => {
+        const rawVolume = r.volume ?? "0";
+        const rawAvgOrderValue = r.avgOrderValue ?? r.avg_order_value ?? "0";
+        return {
+          bucket: r.bucket instanceof Date ? r.bucket.toISOString() : String(r.bucket),
+          merchantId: r.merchantId ?? r.merchant_id ?? merchantId,
+          volume: String(rawVolume),
+          orderCount: Number(r.orderCount ?? r.order_count ?? 0),
+          avgOrderValue: String(rawAvgOrderValue),
+        };
+      });
 
       const totalOrders = aggregates.reduce((acc, curr) => acc + curr.orderCount, 0);
       // Sum via exact BigInt-backed decimal arithmetic — `Number(volume)`

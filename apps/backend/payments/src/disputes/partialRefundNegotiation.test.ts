@@ -37,6 +37,7 @@ describe("expireStaleNegotiation", () => {
       },
       findById: async (id: string) => proposals.find((p) => p.proposalId === id) ?? null,
       findByOrderId: async (orderId: string) => proposals.filter((p) => p.orderId === orderId),
+      findAll: async () => proposals,
       update: async (id: string, patch) => {
         const idx = proposals.findIndex((p) => p.proposalId === id);
         if (idx === -1) throw new Error("Not found");

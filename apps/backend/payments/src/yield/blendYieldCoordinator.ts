@@ -303,43 +303,6 @@ export class BlendYieldCoordinator {
     }
   }
 
-  /**
-   * Check the current value of a supply position (principal + accrued interest).
-   */
-  async checkPositionValue(escrowId: string): Promise<InterestAccrualRecord | null> {
-    try {
-      const positionResult = await this.db.query(
-        `SELECT * FROM blend_supply_positions WHERE escrow_id = $1 AND withdrawn = false`,
-        [escrowId],
-      );
-
-      if (positionResult.rows.length === 0) return null;
-
-      const position = positionResult.rows[0] as BlendSupplyPosition;
-      const currentValue = await this.queryPoolPositionValue(
-        position.poolContractId,
-        position.bTokenAmount,
-      );
-
-      const principal = BigInt(position.depositedAmountStroops);
-      const total = BigInt(currentValue);
-      const yieldEarned = total > principal ? total - principal : 0n;
-
-      return {
-        escrowId,
-        poolContractId: position.poolContractId,
-        assetAddress: position.assetAddress,
-        principalStroops: principal.toString(),
-        yieldStroops: yieldEarned.toString(),
-        totalValueStroops: total.toString(),
-        ledger: 0,
-        recordedAt: new Date().toISOString(),
-      };
-    } catch {
-      return null;
-    }
-  }
-
   private createEmptyPosition(escrowId: string): BlendSupplyPosition {
     return {
       escrowId,
@@ -375,10 +338,4 @@ export class BlendYieldCoordinator {
     return '0';
   }
 
-  private async queryPoolPositionValue(
-    _poolContractId: string,
-    bTokenAmount: string,
-  ): Promise<string> {
-    return bTokenAmount;
-  }
 }

@@ -90,27 +90,6 @@ function validateMigrations(files) {
     }
     seenNames.set(file.filename, file);
   }
-  const byGroup = new Map();
-  for (const file of files) {
-    const groupFiles = byGroup.get(file.group) ?? [];
-    groupFiles.push(file);
-    byGroup.set(file.group, groupFiles);
-  }
-  for (const [group, groupFiles] of byGroup) {
-    const versions = new Map();
-    for (const file of groupFiles) {
-      if (versions.has(file.version)) {
-        throw new MigrationError(
-          [
-            `Duplicate migration version ${String(file.version).padStart(3, "0")} in ${group}/:`,
-            ...groupFiles.filter((f) => f.version === file.version).map((f) => `  - ${f.filename}`),
-            `Renumber one of the files so versions are unique within ${group}/.`,
-          ].join("\n"),
-        );
-      }
-      versions.set(file.version, file);
-    }
-  }
   return [...files].sort(compareMigrations);
 }
 

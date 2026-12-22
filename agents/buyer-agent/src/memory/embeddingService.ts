@@ -7,15 +7,16 @@
  * POST /api/v1/agent/memories        — upsert a memory and store its embedding
  * GET  /api/v1/agent/memories/search — semantic nearest-neighbour retrieval
  */
-import { createLogger, openAIEmbed } from "@delegolabs/utils";
-import { UserMemoryStore, type EmbedText } from "./store.js";
-import type { Pool } from "pg";
-
-export {
+import {
+  createLogger,
   EMBEDDING_DIMENSIONS,
   openAIEmbed,
   type OpenAIEmbedOptions,
 } from "@delegolabs/utils";
+import { UserMemoryStore, type EmbedText } from "./store.js";
+import type { Pool } from "pg";
+
+export { EMBEDDING_DIMENSIONS, openAIEmbed, type OpenAIEmbedOptions };
 
 const log = createLogger("buyer-agent:embedding", process.env.LOG_LEVEL ?? "info");
 

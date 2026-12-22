@@ -7,6 +7,28 @@ export interface LoadStatus {
   isOverloaded: boolean;
 }
 
+export interface LoadHysteresisThresholds {
+  /** CPU utilisation at which the limiter enters overloaded state. */
+  cpuEnterPercent: number;
+  /** CPU utilisation must fall below this to leave overloaded state. */
+  cpuExitPercent: number;
+  /** Memory utilisation at which the limiter enters overloaded state. */
+  memoryEnterPercent: number;
+  /** Memory utilisation must fall below this to leave overloaded state. */
+  memoryExitPercent: number;
+}
+
+export const DEFAULT_HYSTERESIS_THRESHOLDS: LoadHysteresisThresholds = {
+  cpuEnterPercent: 80,
+  cpuExitPercent: 70,
+  memoryEnterPercent: 80,
+  memoryExitPercent: 70,
+};
+
+let hysteresisThresholds: LoadHysteresisThresholds = {
+  ...DEFAULT_HYSTERESIS_THRESHOLDS,
+};
+
 let currentStatus: LoadStatus = {
   cpuPercent: 0,
   memoryPercent: 0,
@@ -42,7 +64,45 @@ function calculateCpuPercent(startCpus: os.CpuInfo[], endCpus: os.CpuInfo[]): nu
   return 100 - (100 * totalIdle / totalTick);
 }
 
-export function startMetricsSampling(intervalMs = 5000) {
+/**
+ * Applies enter/exit hysteresis so the overload flag can only flip after the
+ * observed load crosses the corresponding outer threshold. Without this, load
+ * hovering around 80% causes the middleware to flap between shedding and
+ * accepting low-priority traffic on every sample.
+ */
+export function evaluateOverloadStatus(
+  cpuPercent: number,
+  memoryPercent: number,
+  wasOverloaded: boolean,
+  thresholds: LoadHysteresisThresholds = hysteresisThresholds
+): boolean {
+  if (wasOverloaded) {
+    return (
+      cpuPercent >= thresholds.cpuExitPercent ||
+      memoryPercent >= thresholds.memoryExitPercent
+    );
+  }
+  return (
+    cpuPercent >= thresholds.cpuEnterPercent ||
+    memoryPercent >= thresholds.memoryEnterPercent
+  );
+}
+
+/** Override the hysteresis thresholds (partial updates merge with current values). */
+export function configureLoadHysteresis(
+  thresholds: Partial<LoadHysteresisThresholds>
+): void {
+  hysteresisThresholds = { ...hysteresisThresholds, ...thresholds };
+}
+
+export function startMetricsSampling(
+  intervalMs = 5000,
+  thresholds?: Partial<LoadHysteresisThresholds>
+) {
+  if (thresholds) {
+    configureLoadHysteresis(thresholds);
+  }
+
   if (samplingInterval) {
     clearInterval(samplingInterval);
   }
@@ -58,7 +118,11 @@ export function startMetricsSampling(intervalMs = 5000) {
     const freeMem = os.freemem();
     const memoryPercent = ((totalMem - freeMem) / totalMem) * 100;
 
-    const isOverloaded = cpuPercent > 80 || memoryPercent > 80;
+    const isOverloaded = evaluateOverloadStatus(
+      cpuPercent,
+      memoryPercent,
+      currentStatus.isOverloaded
+    );
 
     currentStatus = {
       cpuPercent,
@@ -75,6 +139,11 @@ export function stopMetricsSampling() {
     clearInterval(samplingInterval);
     samplingInterval = null;
   }
+}
+
+/** Shutdown-friendly alias for clearing the sampling timer. */
+export function stop(): void {
+  stopMetricsSampling();
 }
 
 export function getLoadStatus(): LoadStatus {

@@ -316,15 +316,18 @@ function normalizeRawArguments(raw: unknown, errors: string[]): unknown | typeof
 }
 
 interface ZodDefLike {
+  /** Zod 4 discriminator, e.g. "number", "array", "optional", "pipe". */
   type?: string;
   innerType?: z.ZodTypeAny;
+  schema?: z.ZodTypeAny;
+  /** Input schema of a pipe (Zod 4 replacement for ZodEffects). */
   in?: z.ZodTypeAny;
+  /** Element schema of an array. */
   element?: z.ZodTypeAny;
   options?: z.ZodTypeAny[];
   checks?: Array<{
     kind?: string;
-    def?: { check?: string };
-    _zod?: { def?: { check?: string; format?: string } };
+    def?: { check?: string; format?: string };
   }>;
 }
 
@@ -351,7 +354,6 @@ function coerceValue(
 
   switch (def.type) {
     case "number":
-    case "int":
       return coerceNumber(value, schema, at, errors, options);
 
     case "string":
@@ -381,15 +383,20 @@ function coerceValue(
       }
       const shape = (schema as unknown as { shape: z.ZodRawShape }).shape;
       const out: Record<string, unknown> = {};
-      for (const [key, rawChildSchema] of Object.entries(shape)) {
-        const childSchema = rawChildSchema as unknown as z.ZodTypeAny;
+      for (const [key, childSchema] of Object.entries(shape)) {
         const childPath = path ? `${path}.${key}` : key;
         const childValue = (value as Record<string, unknown>)[key];
         if (childValue === undefined) {
-          if (!childSchema.safeParse(undefined).success) out[key] = undefined;
+          if (!(childSchema as z.ZodTypeAny).safeParse(undefined).success) out[key] = undefined;
           continue;
         }
-        out[key] = coerceValue(childValue, childSchema, childPath, errors, options);
+        out[key] = coerceValue(
+          childValue,
+          childSchema as z.ZodTypeAny,
+          childPath,
+          errors,
+          options
+        );
       }
       return out;
     }
@@ -624,19 +631,13 @@ function hasFractionalPart(value: string): boolean {
 
 function isIntSchema(schema: z.ZodTypeAny): boolean {
   const checks = defOf(schema).checks;
-  // Zod 3 exposes `check.kind === "int"`. Zod 4 models `.int()` as a
-  // `number_format` check whose format is `safeint`.
   return (
     Array.isArray(checks) &&
-    checks.some((check) => {
-      const zod4 = check._zod?.def;
-      return (
+    checks.some(
+      (check) =>
         check.kind === "int" ||
-        check.def?.check === "int" ||
-        zod4?.check === "int" ||
-        zod4?.format === "safeint"
-      );
-    })
+        (check.def?.check === "number_format" && check.def?.format === "safeint")
+    )
   );
 }
 

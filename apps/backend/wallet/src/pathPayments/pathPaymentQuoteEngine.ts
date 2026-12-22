@@ -25,7 +25,9 @@ export class PathPaymentQuoteEngine {
   private horizon: Pick<Horizon.Server, "strictReceivePaths" | "loadAccount">;
 
   constructor(horizonUrl: string = 'https://horizon-testnet.stellar.org') {
-    this.horizon = isMockModeEnabled() ? createHorizonServer(horizonUrl) : new Horizon.Server(horizonUrl);
+    this.horizon = (isMockModeEnabled()
+      ? createHorizonServer(horizonUrl)
+      : new Horizon.Server(horizonUrl)) as Pick<Horizon.Server, "strictReceivePaths" | "loadAccount">;
   }
 
   /**

@@ -344,7 +344,21 @@ export * from "./audit/index.js";
 export * from "./encryption/index.js";
 export * from "./carrier/index.js";
 export * from "./containerDigest.js";
-// Includes the canonical `tracedFetch`, `initTelemetry` and `withSpan`. An explicit
-// export of the same name above would silently shadow these.
+// Includes the canonical `tracedFetch`, `initTelemetry` and `withSpan`.
 export * from "./telemetry/index.js";
-export * from "./magicBytes.js";
+export {
+  tracedFetch,
+  withSpan,
+} from "./telemetry/propagation.js";
+export { initTelemetry } from "./telemetry/tracer.js";
+export {
+  ALLOWED_EVIDENCE_MIME_TYPES,
+  ALLOWED_FILE_EXTENSIONS,
+  type MagicByteRule,
+  type AllowedEvidenceMimeType,
+  containsDisguisedScriptOrHtml,
+  detectMimeTypeFromMagicBytes,
+  isExecutableBinary,
+  validateFileContentMagicBytes,
+  validateFileExtension,
+} from "./magicBytes.js";

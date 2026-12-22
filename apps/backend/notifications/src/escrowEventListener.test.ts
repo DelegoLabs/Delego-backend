@@ -4,9 +4,11 @@ import {
   mapEscrowTopicToEventType,
   deriveEscrowEventId,
   normalizeEscrowEvent,
+  decodeEscrowEventBody,
   type RawEscrowRpcEvent,
   type EscrowContractEvent,
 } from "./escrowEventListener.js";
+import { xdr } from "@stellar/stellar-sdk";
 import {
   deriveContractEventId,
   InMemoryProcessedContractEventStore,
@@ -70,6 +72,36 @@ describe("deriveEscrowEventId", () => {
 });
 
 // ---------------------------------------------------------------------------
+// XDR payload helpers (for decodeEscrowEventBody edge cases, issue #1050)
+// ---------------------------------------------------------------------------
+
+function symbolScVal(key: string): xdr.ScVal {
+  return xdr.ScVal.scvSymbol(key);
+}
+
+function stringScVal(value: string): xdr.ScVal {
+  return xdr.ScVal.scvString(value);
+}
+
+function boolScVal(value: boolean): xdr.ScVal {
+  return xdr.ScVal.scvBool(value);
+}
+
+function makeMapScVal(entries: Array<[string, xdr.ScVal]>): xdr.ScVal {
+  const mapEntries = entries.map(([k, v]) =>
+    new xdr.ScMapEntry({
+      key: symbolScVal(k),
+      val: v,
+    })
+  );
+  return xdr.ScVal.scvMap(mapEntries);
+}
+
+function toBase64(scv: xdr.ScVal): string {
+  return scv.toXDR().toString("base64");
+}
+
+// ---------------------------------------------------------------------------
 // normalizeEscrowEvent
 // ---------------------------------------------------------------------------
 
@@ -126,6 +158,17 @@ describe("normalizeEscrowEvent", () => {
     expect(event!.amountStroops).toBe("0");
   });
 
+  it("still normalises an event when the body XDR is truncated", () => {
+    const raw = makeRaw({ bodyXdr: "truncated-not-xdr" });
+    const event = normalizeEscrowEvent(raw);
+    expect(event).not.toBeNull();
+    expect(event!.eventType).toBe("escrow_released");
+    // Graceful defaults because the truncated body fails to decode
+    expect(event!.buyer).toBe("");
+    expect(event!.seller).toBe("");
+    expect(event!.amountStroops).toBe("0");
+  });
+
   it("normalises a 'created' event", () => {
     const raw = makeRaw({ topic: [makeTopic("escrow"), makeTopic("created")] });
     const event = normalizeEscrowEvent(raw);
@@ -148,6 +191,74 @@ describe("normalizeEscrowEvent", () => {
     const raw = makeRaw({ id: "500-2-1-9" });
     const event = normalizeEscrowEvent(raw);
     expect(event!.eventIndex).toBe(9);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// decodeEscrowEventBody (issue #1050: malformed XDR edge cases)
+// ---------------------------------------------------------------------------
+
+describe("decodeEscrowEventBody", () => {
+  it("returns null for an empty XDR string", () => {
+    expect(decodeEscrowEventBody("")).toBeNull();
+  });
+
+  it("returns null for a payload that is not valid base64", () => {
+    expect(decodeEscrowEventBody("!!!not-base64!!!")).toBeNull();
+  });
+
+  it("returns null for a truncated XDR payload", () => {
+    const map = makeMapScVal([["buyer", stringScVal("GBUYER")]]);
+    const b64 = toBase64(map);
+    // Cut the base64 payload in half so the XDR bytes are incomplete.
+    expect(decodeEscrowEventBody(b64.slice(0, Math.floor(b64.length / 2)))).toBeNull();
+  });
+
+  it("returns null for an unexpected XDR type (scvString)", () => {
+    expect(decodeEscrowEventBody(toBase64(xdr.ScVal.scvString("hello")))).toBeNull();
+  });
+
+  it("returns null for an unexpected XDR type (scvBool)", () => {
+    expect(decodeEscrowEventBody(toBase64(xdr.ScVal.scvBool(true)))).toBeNull();
+  });
+
+  it("decodes a valid escrow map body", () => {
+    const map = makeMapScVal([
+      ["buyer", stringScVal("GBUYER")],
+      ["seller", stringScVal("GSELLER")],
+      ["escrow_id", stringScVal("ESC-1")],
+      ["amount", stringScVal("100")],
+    ]);
+    expect(decodeEscrowEventBody(toBase64(map))).toEqual({
+      buyer: "GBUYER",
+      seller: "GSELLER",
+      escrow_id: "ESC-1",
+      amount: "100",
+    });
+  });
+
+  it("skips map entries whose key is not a symbol", () => {
+    const map = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvString("not-a-symbol"),
+        val: stringScVal("ignored"),
+      }),
+    ]);
+    expect(decodeEscrowEventBody(toBase64(map))).toEqual({});
+  });
+
+  it("skips symbol entries whose value cannot be decoded", () => {
+    const map = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: symbolScVal("buyer"),
+        val: boolScVal(true),
+      }),
+    ]);
+    expect(decodeEscrowEventBody(toBase64(map))).toEqual({});
+  });
+
+  it("returns an empty object for an empty map", () => {
+    expect(decodeEscrowEventBody(toBase64(xdr.ScVal.scvMap([])))).toEqual({});
   });
 });
 
