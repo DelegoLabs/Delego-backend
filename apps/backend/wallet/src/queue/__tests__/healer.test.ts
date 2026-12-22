@@ -156,7 +156,10 @@ describe("TransactionHealer", () => {
 
       expect(result.retryCount).toBe(1);
       expect(mockRedis.incr).toHaveBeenCalledWith("tx:heal_attempts:job-001");
-      expect(mockRedis.set).toHaveBeenCalled();
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        "tx:stuck:job-001",
+        expect.stringContaining('"retryCount":1'),
+      );
     });
   });
 
