@@ -107,7 +107,7 @@ function generateMockHash(): string {
  * Mock implementation of Horizon.Server for testing.
  * Implements the subset of methods used by the wallet codebase.
  */
-export class MockHorizonServer implements Pick<Horizon.Server, "loadAccount" | "submitTransaction" | "transactions" | "payments" | "feeStats" | "paths" | "assets" | "accounts"> {
+export class MockHorizonServer {
   private readonly baseUrl: string;
 
   constructor(horizonUrl: string = "mock://horizon") {
@@ -320,14 +320,14 @@ export class MockHorizonServer implements Pick<Horizon.Server, "loadAccount" | "
       forIssuer: (issuer: string) => {
         limit: (n: number) => {
           call: () => Promise<{
-            _embedded: { records: Array<{
+            records: Array<{
               asset_type: string;
               asset_code?: string;
               asset_issuer?: string;
               amount: string;
               num_accounts: number;
               flags: { auth_required: boolean; auth_revocable: boolean; auth_immutable: boolean };
-            }> };
+            }>;
           }>;
         };
       };
@@ -338,18 +338,16 @@ export class MockHorizonServer implements Pick<Horizon.Server, "loadAccount" | "
         forIssuer: (issuer: string) => ({
           limit: (n: number) => ({
             call: async () => ({
-              _embedded: {
-                records: [
-                  {
-                    asset_type: "credit_alphanum4",
-                    asset_code: code,
-                    asset_issuer: issuer,
-                    amount: "1000000.0000000",
-                    num_accounts: 10,
-                    flags: { auth_required: false, auth_revocable: false, auth_immutable: false },
-                  },
-                ],
-              },
+              records: [
+                {
+                  asset_type: "credit_alphanum4",
+                  asset_code: code,
+                  asset_issuer: issuer,
+                  amount: "1000000.0000000",
+                  num_accounts: 10,
+                  flags: { auth_required: false, auth_revocable: false, auth_immutable: false },
+                },
+              ],
             }),
           }),
         }),
@@ -411,11 +409,13 @@ export class MockHorizonServer implements Pick<Horizon.Server, "loadAccount" | "
   }
 }
 
+export type HorizonServer = Horizon.Server | MockHorizonServer;
+
 /**
  * Factory function to create either a real or mock Horizon server based on environment.
  * This allows seamless switching between real and mock implementations.
  */
-export function createHorizonServer(horizonUrl: string): Horizon.Server | MockHorizonServer {
+export function createHorizonServer(horizonUrl: string): HorizonServer {
   const isTest = process.env.NODE_ENV === "test";
   const useMock = process.env.MOCK_HORIZON === "true" || isTest;
 
@@ -432,7 +432,7 @@ export function createHorizonServer(horizonUrl: string): Horizon.Server | MockHo
 /**
  * Type guard to check if a server is a mock instance.
  */
-export function isMockHorizonServer(server: Horizon.Server | MockHorizonServer): server is MockHorizonServer {
+export function isMockHorizonServer(server: HorizonServer): server is MockHorizonServer {
   return server instanceof MockHorizonServer;
 }
 

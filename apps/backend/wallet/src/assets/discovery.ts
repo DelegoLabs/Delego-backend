@@ -7,7 +7,7 @@
  * Contracts, and SEP-1 metadata. Also exposes the curated default catalog
  * used before any account-level lookup.
  */
-import { Asset, Horizon } from "@stellar/stellar-sdk";
+import { Asset } from "@stellar/stellar-sdk";
 import type {
   Asset as AssetModel,
   AssetFlags,
@@ -27,7 +27,7 @@ import {
   type MetadataResolverDeps,
 } from "./metadata.js";
 import { getRedisConnection } from "../queue/txQueue.js";
-import { createHorizonServer } from "../../stellar/mockHorizon.js";
+import { createHorizonServer, type HorizonServer } from "../stellar/mockHorizon.js";
 
 const log = createLogger("wallet:assets:discovery", process.env.LOG_LEVEL ?? "info");
 
@@ -35,7 +35,7 @@ const FLAGS_CACHE_TTL_SECONDS = 24 * 60 * 60;
 const memoryFlagsCache = new Map<string, { value: AssetFlags; expiresAt: number }>();
 
 export interface DiscoveryDeps {
-  server?: Horizon.Server;
+  server?: HorizonServer;
   metadata?: MetadataResolverDeps;
 }
 

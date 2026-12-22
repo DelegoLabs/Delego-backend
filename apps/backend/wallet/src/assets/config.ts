@@ -5,7 +5,7 @@
  */
 import { Networks } from "@stellar/stellar-sdk";
 import type { StellarNetwork } from "@delegolabs/types";
-import { isMockModeEnabled } from "../../stellar/mockHorizon.js";
+import { isMockModeEnabled } from "../../stellar/networkConfig.js";
 
 export interface StellarConfig {
   network: StellarNetwork;

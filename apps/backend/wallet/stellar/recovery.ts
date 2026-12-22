@@ -6,12 +6,12 @@
  * with proper authorization checks and audit logging.
  */
 
-import { Keypair, Horizon, TransactionBuilder, Operation, Networks } from "@stellar/stellar-sdk";
+import { Keypair, TransactionBuilder, Operation, Networks } from "@stellar/stellar-sdk";
 import type { StellarNetwork } from "@delegolabs/types";
 import { vaultService } from "../src/vault.js";
 import { createLogger } from "@delegolabs/utils";
 import { normalizeStellarAddress } from "../src/normalizeStellarAddress.js";
-import { createHorizonServer, isMockModeEnabled } from "./mockHorizon.js";
+import { createHorizonServer, type HorizonServer } from "../src/stellar/mockHorizon.js";
 
 const log = createLogger("wallet:stellar:recovery", process.env.LOG_LEVEL ?? "info");
 
@@ -72,7 +72,7 @@ function getHorizonUrl(network: StellarNetwork): string {
  * Merge is blocked when pending txs exist to avoid sequence conflicts.
  */
 async function hasPendingTransactions(
-  server: Horizon.Server,
+  server: HorizonServer,
   address: string,
 ): Promise<boolean> {
   try {
