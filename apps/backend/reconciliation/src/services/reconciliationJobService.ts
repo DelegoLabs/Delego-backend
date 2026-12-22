@@ -142,8 +142,12 @@ export class ReconciliationJobService {
   /**
    * Generate reconciliation report
    */
-  async generateReport(job: ReconciliationJob): Promise<ReconciliationReport | null> {
-    const records = await ReconciliationRecord.findAll({ where: { jobId: job.id } });
+  async generateReport(jobOrId: ReconciliationJob | string): Promise<ReconciliationReport | null> {
+    const jobId = typeof jobOrId === "string" ? jobOrId : jobOrId?.id;
+    if (!jobId) {
+      throw new Error("Reconciliation job id is required");
+    }
+    const records = await ReconciliationRecord.findAll({ where: { jobId } });
 
     const summary = {
       total: records.length,
@@ -200,7 +204,7 @@ export class ReconciliationJobService {
       .slice(0, 10);
 
     const report = await ReconciliationReport.create({
-      jobId: job.id,
+      jobId,
       reportData: {
         summary,
         byType,
