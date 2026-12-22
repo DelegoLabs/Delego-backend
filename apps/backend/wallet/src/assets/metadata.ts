@@ -13,12 +13,12 @@ import type { AssetMetadata } from "@delegolabs/types";
 import { getStellarConfig, readAssetServiceConfig } from "./config.js";
 import { assetKey, isNativeCode } from "./utils.js";
 import { getRedisConnection } from "../queue/txQueue.js";
-import { createHorizonServer } from "../stellar/mockHorizon.js";
+import { createHorizonServer, type MockHorizonServer } from "../stellar/mockHorizon.js";
 
 const log = createLogger("wallet:assets:metadata", process.env.LOG_LEVEL ?? "info");
 
 export interface MetadataResolverDeps {
-  server?: Horizon.Server;
+  server?: Horizon.Server | MockHorizonServer;
   /** Override network access for tests. */
   resolveToml?: (domain: string) => Promise<StellarToml.Api.StellarToml>;
 }

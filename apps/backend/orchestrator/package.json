@@ -23,7 +23,7 @@
     "pg-hstore": "^2.3.4",
     "redlock": "^4.2.0",
     "sequelize": "^6.37.8",
-    "zod": "^3.24.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

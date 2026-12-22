@@ -302,7 +302,6 @@ async function getAllProposals(): Promise<PartialRefundOffer[]> {
   // For in-memory store, iterate all; for postgres, this would be a query
   if (store instanceof InMemoryPartialRefundProposalStore) {
     const proposals: PartialRefundOffer[] = [];
-    // @ts-expect-error - accessing private map for full scan
     for (const p of (store as any).m.values()) {
       proposals.push({ ...p });
     }
