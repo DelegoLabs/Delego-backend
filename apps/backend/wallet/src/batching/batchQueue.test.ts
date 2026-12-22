@@ -31,11 +31,13 @@ import {
   submitBatch,
   getBatchStatus,
   flushNow,
+  startBatchFlushTimers,
   clearBatchStore,
   stopBatchFlushTimers,
   batchStore,
   normalQueue,
   highQueue,
+  lowQueue,
   MAX_BATCH_SIZE,
 } from "./batchQueue.js";
 import type { BatchTransactionItem } from "./types.js";
@@ -55,6 +57,7 @@ function makeTx(
 }
 
 beforeEach(() => {
+  vi.useRealTimers();
   clearBatchStore();
   stopBatchFlushTimers();
   vi.clearAllMocks();
@@ -65,6 +68,7 @@ afterEach(() => {
   stopBatchFlushTimers();
   clearBatchStore();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 // ---------------------------------------------------------------------------
@@ -303,6 +307,99 @@ describe("flushNow", () => {
   it("does nothing for an empty queue", async () => {
     await expect(flushNow("normal")).resolves.toBeUndefined();
     await expect(flushNow("high")).resolves.toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Priority flush timers
+// ---------------------------------------------------------------------------
+
+describe("batch flush timers", () => {
+  it("flushes high, normal, and low priority queues at their respective intervals", async () => {
+    vi.useFakeTimers();
+
+    const high = await submitBatch({
+      transactions: [makeTx({ userId: "high-priority" })],
+      priority: "high",
+    });
+    const normal = await submitBatch({
+      transactions: [makeTx({ userId: "normal-priority" })],
+      priority: "normal",
+    });
+    const low = await submitBatch({
+      transactions: [makeTx({ userId: "low-priority" })],
+      priority: "low",
+    });
+
+    startBatchFlushTimers();
+    expect(normalQueue).toContain(normal.batchId);
+    expect(highQueue).toContain(high.batchId);
+    expect(lowQueue).toContain(low.batchId);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await getBatchStatus(high.batchId)).status).toBe("completed");
+    expect((await getBatchStatus(normal.batchId)).status).toBe("queued");
+    expect((await getBatchStatus(low.batchId)).status).toBe("queued");
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect((await getBatchStatus(normal.batchId)).status).toBe("completed");
+    expect((await getBatchStatus(low.batchId)).status).toBe("queued");
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await getBatchStatus(low.batchId)).status).toBe("completed");
+  });
+
+  it("flushes at most MAX_BATCH_SIZE queued batches per timer tick", async () => {
+    vi.useFakeTimers();
+
+    const batches = await Promise.all(
+      Array.from({ length: MAX_BATCH_SIZE + 1 }, (_, index) =>
+        submitBatch({
+          transactions: [makeTx({ userId: `user-${index}` })],
+          priority: "high",
+        }),
+      ),
+    );
+
+    startBatchFlushTimers();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const firstTickStatuses = await Promise.all(
+      batches.map(({ batchId }) => getBatchStatus(batchId)),
+    );
+    expect(
+      firstTickStatuses.filter((status) => status.status === "completed"),
+    ).toHaveLength(MAX_BATCH_SIZE);
+    expect(
+      firstTickStatuses.filter((status) => status.status === "queued"),
+    ).toHaveLength(1);
+    expect(highQueue).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const finalStatuses = await Promise.all(
+      batches.map(({ batchId }) => getBatchStatus(batchId)),
+    );
+    expect(finalStatuses.every((status) => status.status === "completed")).toBe(
+      true,
+    );
+  });
+
+  it("stops all flush timers and leaves queued batches untouched", async () => {
+    vi.useFakeTimers();
+    const submitted = await submitBatch({
+      transactions: [makeTx()],
+      priority: "high",
+    });
+
+    startBatchFlushTimers();
+    expect(vi.getTimerCount()).toBe(3);
+
+    stopBatchFlushTimers();
+    stopBatchFlushTimers();
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await getBatchStatus(submitted.batchId)).status).toBe("queued");
   });
 });
 
