@@ -7,6 +7,7 @@ import {
   createLogger,
   enableSocketKeepAlive,
   WebSocketStallMonitor,
+  type StallReason,
   type WebSocketMonitorConfig,
 } from "@delegolabs/utils";
 import { getSubscriberClient } from "./redis/client.js";
@@ -276,7 +277,7 @@ function handleConnection(ws: WebSocket, req: IncomingMessage) {
   const stallMonitor = new WebSocketStallMonitor(
     ws,
     {
-      onStalled: (reason) => {
+      onStalled: (reason: StallReason) => {
         log.warn("Stalled WebSocket connection detected, recycling", {
           connectionId,
           userId: decoded.userId,
