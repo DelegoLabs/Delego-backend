@@ -316,12 +316,16 @@ function normalizeRawArguments(raw: unknown, errors: string[]): unknown | typeof
 }
 
 interface ZodDefLike {
-  typeName?: string;
+  type?: string;
   innerType?: z.ZodTypeAny;
-  schema?: z.ZodTypeAny;
-  type?: z.ZodTypeAny;
+  in?: z.ZodTypeAny;
+  element?: z.ZodTypeAny;
   options?: z.ZodTypeAny[];
-  checks?: Array<{ kind: string }>;
+  checks?: Array<{
+    kind?: string;
+    def?: { check?: string };
+    _zod?: { def?: { check?: string; format?: string } };
+  }>;
 }
 
 function defOf(schema: z.ZodTypeAny): ZodDefLike {
@@ -345,42 +349,44 @@ function coerceValue(
   const def = defOf(schema);
   const at = path || "(root)";
 
-  switch (def.typeName) {
-    case z.ZodFirstPartyTypeKind.ZodNumber:
+  switch (def.type) {
+    case "number":
+    case "int":
       return coerceNumber(value, schema, at, errors, options);
 
-    case z.ZodFirstPartyTypeKind.ZodString:
+    case "string":
       return coerceString(value, at, errors, options);
 
-    case z.ZodFirstPartyTypeKind.ZodBoolean:
+    case "boolean":
       return coerceBoolean(value, at, errors);
 
-    case z.ZodFirstPartyTypeKind.ZodBigInt:
+    case "bigint":
       return coerceBigInt(value, at, errors);
 
-    case z.ZodFirstPartyTypeKind.ZodArray: {
+    case "array": {
       if (!Array.isArray(value)) {
         errors.push(`${at} must be an array. Received ${describeType(value)}.`);
         return value;
       }
-      const element = def.type as z.ZodTypeAny;
+      const element = def.element as z.ZodTypeAny;
       return value.map((item, i) =>
         coerceValue(item, element, `${path}[${i}]`, errors, options)
       );
     }
 
-    case z.ZodFirstPartyTypeKind.ZodObject: {
+    case "object": {
       if (!isPlainObject(value)) {
         errors.push(`${at} must be an object. Received ${describeType(value)}.`);
         return value;
       }
       const shape = (schema as unknown as { shape: z.ZodRawShape }).shape;
       const out: Record<string, unknown> = {};
-      for (const [key, childSchema] of Object.entries(shape)) {
+      for (const [key, rawChildSchema] of Object.entries(shape)) {
+        const childSchema = rawChildSchema as unknown as z.ZodTypeAny;
         const childPath = path ? `${path}.${key}` : key;
         const childValue = (value as Record<string, unknown>)[key];
         if (childValue === undefined) {
-          if (!childSchema.isOptional()) out[key] = undefined;
+          if (!childSchema.safeParse(undefined).success) out[key] = undefined;
           continue;
         }
         out[key] = coerceValue(childValue, childSchema, childPath, errors, options);
@@ -388,18 +394,18 @@ function coerceValue(
       return out;
     }
 
-    case z.ZodFirstPartyTypeKind.ZodOptional:
-    case z.ZodFirstPartyTypeKind.ZodNullable:
+    case "optional":
+    case "nullable":
       return coerceValue(value, def.innerType as z.ZodTypeAny, path, errors, options);
 
-    case z.ZodFirstPartyTypeKind.ZodDefault:
+    case "default":
       if (value === undefined) return value;
       return coerceValue(value, def.innerType as z.ZodTypeAny, path, errors, options);
 
-    case z.ZodFirstPartyTypeKind.ZodEffects:
-      return coerceValue(value, def.schema as z.ZodTypeAny, path, errors, options);
+    case "pipe":
+      return coerceValue(value, def.in as z.ZodTypeAny, path, errors, options);
 
-    case z.ZodFirstPartyTypeKind.ZodUnion: {
+    case "union": {
       const members = def.options ?? [];
       // Prefer a member that already accepts the value untouched, so a union is
       // never corrupted by a speculative coercion toward the wrong member.
@@ -618,7 +624,20 @@ function hasFractionalPart(value: string): boolean {
 
 function isIntSchema(schema: z.ZodTypeAny): boolean {
   const checks = defOf(schema).checks;
-  return Array.isArray(checks) && checks.some((check) => check.kind === "int");
+  // Zod 3 exposes `check.kind === "int"`. Zod 4 models `.int()` as a
+  // `number_format` check whose format is `safeint`.
+  return (
+    Array.isArray(checks) &&
+    checks.some((check) => {
+      const zod4 = check._zod?.def;
+      return (
+        check.kind === "int" ||
+        check.def?.check === "int" ||
+        zod4?.check === "int" ||
+        zod4?.format === "safeint"
+      );
+    })
+  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

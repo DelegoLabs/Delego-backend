@@ -48,7 +48,9 @@
     "overrides": {
       "axios": "^1.20.0",
       "fast-uri": "^3.1.7",
-      "follow-redirects": "^1.16.1"
+      "follow-redirects": "^1.16.2",
+      "ws": "^8.23.0",
+      "zod": "^4.6.6"
     }
   }
 }
