@@ -1,5 +1,4 @@
 import { describe, it, expect, vi } from "vitest";
-import { parse } from "graphql";
 import {
   computeQueryDepth,
   computeQueryCost,
@@ -8,6 +7,7 @@ import {
   DEFAULT_FIELD_COST,
   DEFAULT_MAX_ALIASES,
   countGraphQLAliases,
+  parseGraphQLDocument,
   type QueryNode,
 } from "./graphqlComplexity.js";
 
@@ -145,14 +145,26 @@ describe("paginatedFieldCost", () => {
 
 describe("GraphQL alias limits", () => {
   it("counts no aliases, one alias, nested aliases, and inline fragments", () => {
-    expect(countGraphQLAliases(parse("{ user { name } }"))).toBe(0);
-    expect(countGraphQLAliases(parse("{ user: person { name } }"))).toBe(1);
-    expect(countGraphQLAliases(parse("{ root { user: person { profile: profile } } }"))).toBe(2);
-    expect(countGraphQLAliases(parse("{ ... on User { name: displayName } }"))).toBe(1);
+    expect(countGraphQLAliases(parseGraphQLDocument("{ user { name } }"))).toBe(0);
+    expect(countGraphQLAliases(parseGraphQLDocument("{ user: person { name } }"))).toBe(1);
+    expect(countGraphQLAliases(parseGraphQLDocument("{ root { user: person { profile: profile } } }"))).toBe(2);
+    expect(countGraphQLAliases(parseGraphQLDocument("{ ... on User { name: displayName } }"))).toBe(1);
+  });
+
+  it("ignores colons inside arguments, directives, comments, and strings", () => {
+    const query = `
+      # comment: notAnAlias: field
+      query WithArgs($id: ID!) {
+        user(filter: { key: "a: b" }, note: """x: y""") @include(if: true) {
+          display: name
+        }
+      }
+    `;
+    expect(countGraphQLAliases(query)).toBe(1);
   });
 
   it("counts named fragments once even when referenced repeatedly", () => {
-    const document = parse(`
+    const document = parseGraphQLDocument(`
       query Repeated {
         first: node { ...UserFields }
         second: node { ...UserFields }
@@ -163,7 +175,7 @@ describe("GraphQL alias limits", () => {
   });
 
   it("counts aliases across multiple operations", () => {
-    expect(countGraphQLAliases(parse(`
+    expect(countGraphQLAliases(parseGraphQLDocument(`
       query One { one: node }
       query Two { two: node }
     `))).toBe(2);
@@ -205,7 +217,7 @@ describe("GraphQL alias limits", () => {
 
   it("rejects aliases through parsed GraphQL documents", () => {
     const result = checkQueryComplexity(
-      parse("{ first: node second: node third: node }"),
+      parseGraphQLDocument("{ first: node second: node third: node }"),
       {
         maxDepth: 10,
         maxComplexity: 100,

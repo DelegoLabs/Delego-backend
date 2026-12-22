@@ -14,11 +14,335 @@
  * AST into `QueryNode`s.
  */
 
+/** Minimal structural GraphQL AST types compatible with `graphql`'s AST nodes
+ * without requiring `graphql` as an external dependency. */
+export interface GraphQLNameNode {
+  readonly kind: "Name";
+  readonly value: string;
+}
+
+export interface GraphQLFieldNode {
+  readonly kind: "Field";
+  readonly alias?: GraphQLNameNode;
+  readonly name: GraphQLNameNode;
+  readonly selectionSet?: GraphQLSelectionSetNode;
+}
+
+export interface GraphQLInlineFragmentNode {
+  readonly kind: "InlineFragment";
+  readonly selectionSet?: GraphQLSelectionSetNode;
+}
+
+export interface GraphQLFragmentSpreadNode {
+  readonly kind: "FragmentSpread";
+  readonly name: GraphQLNameNode;
+}
+
+export type GraphQLSelectionNode =
+  | GraphQLFieldNode
+  | GraphQLInlineFragmentNode
+  | GraphQLFragmentSpreadNode
+  | { readonly kind: string };
+
+export interface GraphQLSelectionSetNode {
+  readonly kind: "SelectionSet";
+  readonly selections: readonly GraphQLSelectionNode[];
+}
+
+export interface GraphQLOperationDefinitionNode {
+  readonly kind: "OperationDefinition";
+  readonly selectionSet: GraphQLSelectionSetNode;
+}
+
+export interface GraphQLFragmentDefinitionNode {
+  readonly kind: "FragmentDefinition";
+  readonly name: GraphQLNameNode;
+  readonly selectionSet: GraphQLSelectionSetNode;
+}
+
+export type GraphQLDefinitionNode =
+  | GraphQLOperationDefinitionNode
+  | GraphQLFragmentDefinitionNode
+  | { readonly kind: string };
+
+export interface GraphQLDocumentNode {
+  readonly kind: "Document";
+  readonly definitions: readonly GraphQLDefinitionNode[];
+}
+
+interface GraphQLToken {
+  type: "name" | "punct" | "spread" | "string" | "other";
+  value: string;
+}
+
+function tokenizeGraphQL(source: string): GraphQLToken[] {
+  const tokens: GraphQLToken[] = [];
+  let i = 0;
+  const len = source.length;
+
+  while (i < len) {
+    const ch = source[i];
+
+    // Whitespace, BOM, or insignificant commas
+    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "," || ch === "\ufeff") {
+      i += 1;
+      continue;
+    }
+
+    // Line comments
+    if (ch === "#") {
+      while (i < len && source[i] !== "\n" && source[i] !== "\r") i += 1;
+      continue;
+    }
+
+    // Block string """..."""
+    if (ch === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
+      i += 3;
+      while (i < len) {
+        if (source[i] === "\\" && source[i + 1] === '"' && source[i + 2] === '"' && source[i + 3] === '"') {
+          i += 4;
+          continue;
+        }
+        if (source[i] === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
+          i += 3;
+          break;
+        }
+        i += 1;
+      }
+      tokens.push({ type: "string", value: '"""' });
+      continue;
+    }
+
+    // Single-line string "..."
+    if (ch === '"') {
+      i += 1;
+      while (i < len) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      tokens.push({ type: "string", value: '"' });
+      continue;
+    }
+
+    // Spread operator ...
+    if (ch === "." && source[i + 1] === "." && source[i + 2] === ".") {
+      tokens.push({ type: "spread", value: "..." });
+      i += 3;
+      continue;
+    }
+
+    // Punctuators
+    if ("{}()[]:@=!$|&".includes(ch)) {
+      tokens.push({ type: "punct", value: ch });
+      i += 1;
+      continue;
+    }
+
+    // Names
+    if (/[_A-Za-z]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && /[_0-9A-Za-z]/.test(source[i])) i += 1;
+      tokens.push({ type: "name", value: source.slice(start, i) });
+      continue;
+    }
+
+    // Numbers or other literals
+    const start = i;
+    i += 1;
+    while (i < len && !/[\s,#"{}()[\]:@=!$|&.]/.test(source[i])) i += 1;
+    tokens.push({ type: "other", value: source.slice(start, i) });
+  }
+
+  return tokens;
+}
+
+/** Lightweight GraphQL document parser producing a minimal AST sufficient for
+ * operation/fragment traversal and alias counting. */
+export function parseGraphQLDocument(source: string): GraphQLDocumentNode {
+  const tokens = tokenizeGraphQL(source);
+  let pos = 0;
+
+  const peek = (offset = 0): GraphQLToken | undefined => tokens[pos + offset];
+  const next = (): GraphQLToken | undefined => tokens[pos++];
+
+  const skipBalanced = (open: string, close: string): void => {
+    if (peek()?.type !== "punct" || peek()?.value !== open) return;
+    next();
+    let depth = 1;
+    while (pos < tokens.length && depth > 0) {
+      const tok = next();
+      if (tok?.type === "punct" && tok.value === open) depth += 1;
+      else if (tok?.type === "punct" && tok.value === close) depth -= 1;
+    }
+  };
+
+  const skipDirectives = (): void => {
+    while (peek()?.type === "punct" && peek()?.value === "@") {
+      next(); // @
+      if (peek()?.type === "name") next(); // directive name
+      if (peek()?.type === "punct" && peek()?.value === "(") {
+        skipBalanced("(", ")");
+      }
+    }
+  };
+
+  const parseSelectionSet = (): GraphQLSelectionSetNode => {
+    const selections: GraphQLSelectionNode[] = [];
+    if (peek()?.type !== "punct" || peek()?.value !== "{") {
+      return { kind: "SelectionSet", selections };
+    }
+    next(); // consume '{'
+
+    while (pos < tokens.length) {
+      const tok = peek();
+      if (!tok) break;
+      if (tok.type === "punct" && tok.value === "}") {
+        next(); // consume '}'
+        break;
+      }
+
+      if (tok.type === "spread") {
+        next(); // consume '...'
+        const afterSpread = peek();
+        if (
+          afterSpread?.type === "name" &&
+          afterSpread.value !== "on"
+        ) {
+          // FragmentSpread: ...FragmentName @directives
+          const fragName = next()!;
+          skipDirectives();
+          selections.push({
+            kind: "FragmentSpread",
+            name: { kind: "Name", value: fragName.value },
+          });
+        } else {
+          // InlineFragment: ... (on TypeCondition)? @directives SelectionSet
+          if (afterSpread?.type === "name" && afterSpread.value === "on") {
+            next(); // consume 'on'
+            if (peek()?.type === "name") next(); // consume type name
+          }
+          skipDirectives();
+          const selectionSet =
+            peek()?.type === "punct" && peek()?.value === "{"
+              ? parseSelectionSet()
+              : undefined;
+          selections.push({
+            kind: "InlineFragment",
+            ...(selectionSet ? { selectionSet } : {}),
+          });
+        }
+        continue;
+      }
+
+      if (tok.type === "name") {
+        const first = next()!;
+        let alias: GraphQLNameNode | undefined;
+        let name: GraphQLNameNode = { kind: "Name", value: first.value };
+
+        if (peek()?.type === "punct" && peek()?.value === ":") {
+          next(); // consume ':'
+          alias = name;
+          const fieldTok = peek()?.type === "name" ? next()! : first;
+          name = { kind: "Name", value: fieldTok.value };
+        }
+
+        if (peek()?.type === "punct" && peek()?.value === "(") {
+          skipBalanced("(", ")");
+        }
+        skipDirectives();
+
+        const selectionSet =
+          peek()?.type === "punct" && peek()?.value === "{"
+            ? parseSelectionSet()
+            : undefined;
+
+        selections.push({
+          kind: "Field",
+          ...(alias ? { alias } : {}),
+          name,
+          ...(selectionSet ? { selectionSet } : {}),
+        });
+        continue;
+      }
+
+      // Skip any unexpected token to guarantee forward progress
+      next();
+    }
+
+    return { kind: "SelectionSet", selections };
+  };
+
+  const definitions: GraphQLDefinitionNode[] = [];
+
+  while (pos < tokens.length) {
+    const tok = peek();
+    if (!tok) break;
+
+    if (tok.type === "punct" && tok.value === "{") {
+      definitions.push({
+        kind: "OperationDefinition",
+        selectionSet: parseSelectionSet(),
+      });
+      continue;
+    }
+
+    if (
+      tok.type === "name" &&
+      (tok.value === "query" || tok.value === "mutation" || tok.value === "subscription")
+    ) {
+      next(); // operation type
+      if (peek()?.type === "name") next(); // optional operation name
+      if (peek()?.type === "punct" && peek()?.value === "(") {
+        skipBalanced("(", ")");
+      }
+      skipDirectives();
+      if (peek()?.type === "punct" && peek()?.value === "{") {
+        definitions.push({
+          kind: "OperationDefinition",
+          selectionSet: parseSelectionSet(),
+        });
+      }
+      continue;
+    }
+
+    if (tok.type === "name" && tok.value === "fragment") {
+      next(); // 'fragment'
+      const nameTok = peek()?.type === "name" ? next() : undefined;
+      if (peek()?.type === "name" && peek()?.value === "on") {
+        next(); // 'on'
+        if (peek()?.type === "name") next(); // type condition
+      }
+      skipDirectives();
+      const selectionSet =
+        peek()?.type === "punct" && peek()?.value === "{"
+          ? parseSelectionSet()
+          : { kind: "SelectionSet" as const, selections: [] };
+      if (nameTok) {
+        definitions.push({
+          kind: "FragmentDefinition",
+          name: { kind: "Name", value: nameTok.value },
+          selectionSet,
+        });
+      }
+      continue;
+    }
+
+    next();
+  }
+
+  return { kind: "Document", definitions };
+}
+
 /** A minimal, server-agnostic representation of one selected field in a
  * query, deep enough to compute depth and per-field cost. */
-import type { DocumentNode, SelectionSetNode } from "graphql";
-import { Kind, parse } from "graphql";
-
 export interface QueryNode {
   fieldName: string;
   args: Record<string, unknown>;
@@ -48,25 +372,30 @@ export const DEFAULT_FIELD_COST = 1;
 export const DEFAULT_MAX_ALIASES = 100;
 
 /** Count actual GraphQL field aliases in an AST or source string. */
-export function countGraphQLAliases(document: DocumentNode | string): number {
-  const ast = typeof document === "string" ? parse(document) : document;
-  const fragmentMap = new Map(
-    ast.definitions
-      .filter((definition) => definition.kind === Kind.FRAGMENT_DEFINITION)
-      .map((definition) => [definition.name.value, definition]),
-  );
+export function countGraphQLAliases(document: GraphQLDocumentNode | string): number {
+  const ast = typeof document === "string" ? parseGraphQLDocument(document) : document;
+  const fragmentMap = new Map<string, GraphQLFragmentDefinitionNode>();
+  for (const definition of ast.definitions) {
+    if (definition.kind === "FragmentDefinition") {
+      const fragment = definition as GraphQLFragmentDefinitionNode;
+      fragmentMap.set(fragment.name.value, fragment);
+    }
+  }
   const visitedFragments = new Set<string>();
   let count = 0;
 
-  const countSelectionSet = (selectionSet: SelectionSetNode): void => {
+  const countSelectionSet = (selectionSet: GraphQLSelectionSetNode): void => {
     for (const selection of selectionSet.selections) {
-      if (selection.kind === Kind.FIELD) {
-        if (selection.alias) count += 1;
-        if (selection.selectionSet) countSelectionSet(selection.selectionSet);
-      } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-        if (selection.selectionSet) countSelectionSet(selection.selectionSet);
-      } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
-        const name = selection.name.value;
+      if (selection.kind === "Field") {
+        const field = selection as GraphQLFieldNode;
+        if (field.alias) count += 1;
+        if (field.selectionSet) countSelectionSet(field.selectionSet);
+      } else if (selection.kind === "InlineFragment") {
+        const inlineFragment = selection as GraphQLInlineFragmentNode;
+        if (inlineFragment.selectionSet) countSelectionSet(inlineFragment.selectionSet);
+      } else if (selection.kind === "FragmentSpread") {
+        const spread = selection as GraphQLFragmentSpreadNode;
+        const name = spread.name.value;
         if (!visitedFragments.has(name)) {
           visitedFragments.add(name);
           const fragment = fragmentMap.get(name);
@@ -77,8 +406,9 @@ export function countGraphQLAliases(document: DocumentNode | string): number {
   };
 
   for (const definition of ast.definitions) {
-    if (definition.kind === Kind.OPERATION_DEFINITION) {
-      countSelectionSet(definition.selectionSet);
+    if (definition.kind === "OperationDefinition") {
+      const operation = definition as GraphQLOperationDefinitionNode;
+      countSelectionSet(operation.selectionSet);
     }
   }
   return count;
@@ -126,7 +456,7 @@ export interface QueryComplexityResult {
  * can also produce a misleadingly small cost sum if leaf fields are cheap).
  */
 export function checkQueryComplexity(
-  node: QueryNode | DocumentNode | string,
+  node: QueryNode | GraphQLDocumentNode | string,
   config: QueryComplexityConfig,
 ): QueryComplexityResult {
   const maxAliases = config.maxAliases ?? DEFAULT_MAX_ALIASES;
@@ -136,9 +466,9 @@ export function checkQueryComplexity(
 
   const isDocument =
     typeof node === "string" ||
-    (typeof node === "object" && "kind" in node && node.kind === Kind.DOCUMENT);
+    (typeof node === "object" && "kind" in node && node.kind === "Document");
   const aliasCount = isDocument
-    ? countGraphQLAliases(typeof node === "string" ? parse(node) : node as DocumentNode)
+    ? countGraphQLAliases(typeof node === "string" ? parseGraphQLDocument(node) : (node as GraphQLDocumentNode))
     : (node as QueryNode).aliasCount ?? 0;
   if (aliasCount > maxAliases) {
     return {
