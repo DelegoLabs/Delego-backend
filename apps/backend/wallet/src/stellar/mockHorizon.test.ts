@@ -197,10 +197,10 @@ describe("MockHorizonClient", () => {
         const issuer = "GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCWHF";
         const result = await server.assets().forCode(code).forIssuer(issuer).limit(1).call();
 
-        expect(result._embedded.records).toHaveLength(1);
-        expect(result._embedded.records[0].asset_code).toBe(code);
-        expect(result._embedded.records[0].asset_issuer).toBe(issuer);
-        expect(result._embedded.records[0].flags.auth_required).toBe(false);
+        expect(result.records).toHaveLength(1);
+        expect(result.records[0].asset_code).toBe(code);
+        expect(result.records[0].asset_issuer).toBe(issuer);
+        expect(result.records[0].flags.auth_required).toBe(false);
       });
     });
 

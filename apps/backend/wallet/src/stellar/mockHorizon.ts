@@ -48,19 +48,6 @@ interface MockPaymentsResult {
   }>;
 }
 
-interface MockTransactionPageBuilder {
-  cursor(cursor: string): MockTransactionPageBuilder;
-  call(): Promise<any>;
-}
-
-function createMockTransactionPageBuilder(): MockTransactionPageBuilder {
-  const builder: MockTransactionPageBuilder = {
-    cursor: (_cursor: string) => builder,
-    call: async () => ({ records: [] }),
-  };
-  return builder;
-}
-
 // Global state (in-memory for test isolation)
 const mockAccounts = new Map<string, MockAccountState>();
 const mockTransactions = new Map<string, MockTransactionResult>();
@@ -171,21 +158,13 @@ export class MockHorizonServer {
       ],
       data: {},
       paging_token: "",
-    } as unknown as Horizon.AccountResponse;
+    } as Horizon.AccountResponse;
   }
 
   /**
    * Submit a transaction - returns a mock successful result.
    */
-  async submitTransaction(tx: any): Promise<{
-    hash: string;
-    ledger: number;
-    envelope_xdr: string;
-    result_xdr: string;
-    result_meta_xdr: string;
-    fee_meta_xdr: string;
-    successful: boolean;
-  }> {
+  async submitTransaction(tx: Horizon.BaseBuilder | string): Promise<Horizon.SubmitTransactionResponse> {
     const hash = generateMockHash();
     const ledger = DEFAULT_LEDGER + mockTransactions.size + 1;
 
@@ -205,7 +184,7 @@ export class MockHorizonServer {
       });
     }
 
-    const result = {
+    const result: Horizon.SubmitTransactionResponse = {
       hash,
       ledger,
       envelope_xdr: typeof tx === "string" ? tx : "mock_envelope_xdr",
@@ -226,23 +205,17 @@ export class MockHorizonServer {
    */
   transactions(): {
     transaction: (hash: string) => {
-      call: () => Promise<any>;
-    };
-    forAccount: (address: string) => {
-      limit: (_n: number) => {
-        order: (_dir: string) => MockTransactionPageBuilder;
-      };
+      call: () => Promise<Horizon.TransactionResponse>;
     };
   } {
     return {
       transaction: (hash: string) => ({
-        call: async (): Promise<any> => {
+        call: async (): Promise<Horizon.TransactionResponse> => {
           const mockTx = mockTransactions.get(hash);
           if (mockTx) {
             return {
               hash: mockTx.hash,
               ledger: mockTx.ledger,
-              ledger_attr: mockTx.ledger,
               successful: mockTx.successful,
               created_at: new Date().toISOString(),
               source_account: "mock_source",
@@ -259,17 +232,12 @@ export class MockHorizonServer {
               valid_after: null,
               valid_before: null,
               paging_token: "",
-            };
+            } as Horizon.TransactionResponse;
           }
 
           // Return 404-like response for unknown transactions
-          throw new Error(`Transaction ${hash} not found`);
+          throw new Horizon.NotFoundError(`Transaction ${hash} not found`);
         },
-      }),
-      forAccount: (_address: string) => ({
-        limit: (_n: number) => ({
-          order: (_dir: string) => createMockTransactionPageBuilder(),
-        }),
       }),
     };
   }
@@ -279,8 +247,8 @@ export class MockHorizonServer {
    */
   payments(): {
     forAccount: (address: string) => {
-      limit: (_n: number) => {
-        order: (_dir: string) => {
+      limit: (n: number) => {
+        order: (dir: string) => {
           call: () => Promise<MockPaymentsResult>;
         };
       };
@@ -288,8 +256,8 @@ export class MockHorizonServer {
   } {
     return {
       forAccount: (address: string) => ({
-        limit: (_n: number) => ({
-          order: (_dir: string) => ({
+        limit: (n: number) => ({
+          order: (dir: string) => ({
             call: async (): Promise<MockPaymentsResult> => {
               const normalized = address.toUpperCase();
               const hasPending = mockPendingTransactions.has(normalized);
@@ -331,31 +299,18 @@ export class MockHorizonServer {
    * Mock paths() call for strict-receive paths (used by path payment engine).
    */
   paths(): {
-    strictReceive: (_sourceAssets: string[], _destinationAsset: any, _destinationAmount: string) => {
+    strictReceive: (sourceAssets: string[], destinationAsset: any, destinationAmount: string) => {
       call: () => Promise<{
-        _embedded: { records: any[] };
+        _embedded: { records: Horizon.PathRecord[] };
       }>;
     };
   } {
     return {
-      strictReceive: (_sourceAssets: string[], _destinationAsset: any, _destinationAmount: string) => ({
+      strictReceive: (sourceAssets: string[], destinationAsset: any, destinationAmount: string) => ({
         call: async () => ({
           _embedded: { records: [] },
         }),
       }),
-    };
-  }
-
-  /**
-   * Mock strictReceivePaths() used by the path payment quote engine.
-   */
-  strictReceivePaths(
-    _source: string | any[],
-    _destinationAsset: any,
-    _destinationAmount: string
-  ): { call: () => Promise<{ records: any[] }> } {
-    return {
-      call: async () => ({ records: [] }),
     };
   }
 
@@ -365,7 +320,7 @@ export class MockHorizonServer {
   assets(): {
     forCode: (code: string) => {
       forIssuer: (issuer: string) => {
-        limit: (_n: number) => {
+        limit: (n: number) => {
           call: () => Promise<{
             records: Array<{
               asset_type: string;
@@ -375,14 +330,6 @@ export class MockHorizonServer {
               num_accounts: number;
               flags: { auth_required: boolean; auth_revocable: boolean; auth_immutable: boolean };
             }>;
-            _embedded: { records: Array<{
-              asset_type: string;
-              asset_code?: string;
-              asset_issuer?: string;
-              amount: string;
-              num_accounts: number;
-              flags: { auth_required: boolean; auth_revocable: boolean; auth_immutable: boolean };
-            }> };
           }>;
         };
       };
@@ -391,9 +338,9 @@ export class MockHorizonServer {
     return {
       forCode: (code: string) => ({
         forIssuer: (issuer: string) => ({
-          limit: (_n: number) => ({
-            call: async () => {
-              const records = [
+          limit: (n: number) => ({
+            call: async () => ({
+              records: [
                 {
                   asset_type: "credit_alphanum4",
                   asset_code: code,
@@ -402,12 +349,8 @@ export class MockHorizonServer {
                   num_accounts: 10,
                   flags: { auth_required: false, auth_revocable: false, auth_immutable: false },
                 },
-              ];
-              return {
-                records,
-                _embedded: { records },
-              };
-            },
+              ],
+            }),
           }),
         }),
       }),
@@ -468,11 +411,13 @@ export class MockHorizonServer {
   }
 }
 
+export type HorizonServer = Horizon.Server | MockHorizonServer;
+
 /**
  * Factory function to create either a real or mock Horizon server based on environment.
  * This allows seamless switching between real and mock implementations.
  */
-export function createHorizonServer(horizonUrl: string): Horizon.Server | MockHorizonServer {
+export function createHorizonServer(horizonUrl: string): HorizonServer {
   const isTest = process.env.NODE_ENV === "test";
   const useMock = process.env.MOCK_HORIZON === "true" || isTest;
 
@@ -489,7 +434,7 @@ export function createHorizonServer(horizonUrl: string): Horizon.Server | MockHo
 /**
  * Type guard to check if a server is a mock instance.
  */
-export function isMockHorizonServer(server: Horizon.Server | MockHorizonServer): server is MockHorizonServer {
+export function isMockHorizonServer(server: HorizonServer): server is MockHorizonServer {
   return server instanceof MockHorizonServer;
 }
 

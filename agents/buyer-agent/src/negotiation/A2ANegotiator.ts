@@ -19,9 +19,12 @@ function canonicalizeObject(obj: unknown): string {
   }
   if (obj !== null && typeof obj === "object") {
     const sortedKeys = Object.keys(obj as object).sort();
-    const pairs = sortedKeys.map(
-      (key) => JSON.stringify(key) + ":" + canonicalizeObject((obj as Record<string, unknown>)[key]),
-    );
+    const pairs: string[] = [];
+    for (const key of sortedKeys) {
+      const value = (obj as Record<string, unknown>)[key];
+      if (value === undefined) continue;
+      pairs.push(JSON.stringify(key) + ":" + canonicalizeObject(value));
+    }
     return "{" + pairs.join(",") + "}";
   }
   return JSON.stringify(obj);
@@ -95,8 +98,10 @@ export class A2ANegotiator {
     error: (msg: string, meta?: Record<string, unknown>) => void;
   };
   private readonly sessions = new Map<string, NegotiationSession>();
+  private readonly createdAt: number;
 
   constructor(config: A2ANegotiatorConfig = {}) {
+    this.createdAt = Date.now();
     this.signingKey = config.buyerSigningKey ?? generateKeyPairSync("ec", {
       namedCurve: "prime256v1",
     });
@@ -262,6 +267,15 @@ export class A2ANegotiator {
     let currentOffer: NegotiationOffer = initialOffer;
     let lastResponse: NegotiationResponse | undefined;
 
+    if (this.isOfferExpired(initialOffer, this.createdAt)) {
+      session.finalResult = "error";
+      return {
+        status: "error",
+        roundsCompleted: 0,
+        lastError: "Offer expired before negotiation",
+      };
+    }
+
     while (session.round < this.maxRounds) {
       session.round += 1;
 
@@ -323,6 +337,14 @@ export class A2ANegotiator {
       }
 
       if (response.accepted) {
+        if (this.isOfferExpired(currentOffer, responseTimestamp)) {
+          session.finalResult = "error";
+          return {
+            status: "error",
+            roundsCompleted: session.round,
+            lastError: "Offer expired before acceptance",
+          };
+        }
         session.finalResult = "accepted";
         session.bestOfferStroops = currentOffer.offeredPriceStroops;
         this.logger.info("Negotiation accepted by merchant", {

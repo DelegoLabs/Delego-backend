@@ -29,6 +29,10 @@ export class PriceFeeder {
   private updateTimer: NodeJS.Timeout | null = null;
   private priceCallbacks: Array<(update: PriceUpdate) => void> = [];
   private isRunning = false;
+  private refreshInProgress = false;
+  private generation = 0;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private finishRetry: (() => void) | null = null;
 
   constructor(config: Partial<PriceFeederConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -41,6 +45,7 @@ export class PriceFeeder {
     }
 
     this.isRunning = true;
+    this.generation++;
     log.info("Starting price feeder", {
       updateIntervalMs: this.config.updateIntervalMs,
     });
@@ -68,9 +73,16 @@ export class PriceFeeder {
     }
 
     this.isRunning = false;
+    this.generation++;
     if (this.updateTimer) {
       clearInterval(this.updateTimer);
       this.updateTimer = null;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.finishRetry?.();
+      this.finishRetry = null;
     }
     log.info("Price feeder stopped");
   }
@@ -83,19 +95,47 @@ export class PriceFeeder {
   }
 
   private async fetchAllPrices(): Promise<void> {
+    // Keep the lock across stop/start until the previous asynchronous work exits.
+    if (!this.isRunning || this.refreshInProgress) return;
+    this.refreshInProgress = true;
+    const generation = this.generation;
+    try {
+      await this.refreshPrices(generation);
+    } finally {
+      this.refreshInProgress = false;
+    }
+  }
+
+  private isCurrent(generation: number): boolean {
+    return this.isRunning && this.generation === generation;
+  }
+
+  private async refreshPrices(generation: number): Promise<void> {
     const registry = getTokenRegistry();
     const symbols = await registry.getSupportedSymbols();
 
     for (const symbol of symbols) {
+      if (!this.isCurrent(generation)) return;
       if (symbol === "XLM") {
         // XLM is the native asset, price is usually 1 XLM = 1 XLM
         continue;
       }
 
       try {
-        const price = await this.fetchPriceForSymbol(symbol);
+        const price = await this.fetchPriceForSymbol(symbol, generation);
+        if (!this.isCurrent(generation)) return;
         if (price) {
+          const age = Date.now() - price.lastUpdated;
+          if (
+            price.tokenSymbol !== symbol ||
+            !Number.isFinite(price.priceInUsd) || price.priceInUsd <= 0 ||
+            !Number.isFinite(price.priceInXlm) || price.priceInXlm <= 0 ||
+            !Number.isFinite(price.lastUpdated) || age < 0 || age > registry.getMaxPriceAge()
+          ) {
+            throw new Error("Invalid or stale oracle price");
+          }
           await registry.updateTokenPrice(symbol, price);
+          if (!this.isCurrent(generation)) return;
           this.notifyCallbacks({ symbol, price, timestamp: Date.now() });
         }
       } catch (err) {
@@ -107,12 +147,12 @@ export class PriceFeeder {
     }
   }
 
-  private async fetchPriceForSymbol(symbol: string): Promise<TokenPrice | null> {
+  private async fetchPriceForSymbol(symbol: string, generation: number): Promise<TokenPrice | null> {
     // In production, this would call external price APIs like CoinGecko, CoinMarketCap, etc.
     // For now, we'll simulate price fetching with mock data
     
     let retries = 0;
-    while (retries < this.config.maxRetryAttempts) {
+    while (this.isCurrent(generation) && retries < this.config.maxRetryAttempts) {
       try {
         // Mock price data - in production, replace with actual API calls
         const mockPrice = this.getMockPrice(symbol);
@@ -167,7 +207,14 @@ export class PriceFeeder {
   }
 
   private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return new Promise((resolve) => {
+      this.finishRetry = resolve;
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        this.finishRetry = null;
+        resolve();
+      }, ms);
+    });
   }
 }
 
