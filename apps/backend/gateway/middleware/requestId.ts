@@ -9,9 +9,21 @@ export interface RequestContext {
 
 const contexts = new WeakMap<IncomingMessage, RequestContext>();
 
+const MAX_REQUEST_ID_LENGTH = 128;
+const VALID_REQUEST_ID = /^[A-Za-z0-9._:-]+$/;
+
 /** Retrieve the request context attached by requestIdMiddleware, if any. */
 export function getRequestContext(req: IncomingMessage): RequestContext | undefined {
   return contexts.get(req);
+}
+
+function sanitizeForwardedId(forwarded: string | string[] | undefined): string | undefined {
+  if (Array.isArray(forwarded) && forwarded.length !== 1) return undefined;
+  const candidate = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.trim();
+  if (!candidate || candidate.length > MAX_REQUEST_ID_LENGTH || !VALID_REQUEST_ID.test(candidate)) {
+    return undefined;
+  }
+  return candidate;
 }
 
 /**
@@ -20,9 +32,7 @@ export function getRequestContext(req: IncomingMessage): RequestContext | undefi
  */
 export function requestIdMiddleware() {
   return (req: IncomingMessage, res: ServerResponse, next: (err?: any) => void): void => {
-    const forwarded = req.headers["x-request-id"];
-    const forwardedId = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-    const requestId = forwardedId?.trim() || generateId();
+    const requestId = sanitizeForwardedId(req.headers["x-request-id"]) ?? generateId();
 
     contexts.set(req, { requestId, startedAt: Date.now() });
     res.setHeader("X-Request-Id", requestId);
