@@ -5,9 +5,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Route } from "@delegolabs/utils";
 import { route, createLogger } from "@delegolabs/utils";
-import { extractAuth } from "../middleware/auth.js";
-import { readJsonBody, InvalidJsonError, BodyTooLargeError } from "../src/request.js";
-import { badRequest, notFound, unauthorized, sendApiError } from "../src/errors.js";
+import { extractAuth } from "../../middleware/auth.js";
+import { readJsonBody, InvalidJsonError, BodyTooLargeError } from "../request.js";
+import { badRequest, notFound, unauthorized, sendApiError } from "../errors.js";
 import { Pool } from "pg";
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -32,7 +32,7 @@ function getDbPool(): Pool {
 }
 
 // Types
-interface Webhook {
+export interface Webhook {
   id: string;
   merchantId: string;
   name: string;

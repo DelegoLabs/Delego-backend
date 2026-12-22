@@ -22,7 +22,7 @@ const SOURCE_AMOUNT_BUFFER = 0.005;
 const MAX_PRICE_IMPACT_PERCENT = 2.5;
 
 export class PathPaymentQuoteEngine {
-  private horizon: Pick<Horizon.Server, "paths" | "loadAccount">;
+  private horizon: Pick<Horizon.Server, "strictReceivePaths" | "loadAccount">;
 
   constructor(horizonUrl: string = 'https://horizon-testnet.stellar.org') {
     this.horizon = isMockModeEnabled() ? createHorizonServer(horizonUrl) : new Horizon.Server(horizonUrl);

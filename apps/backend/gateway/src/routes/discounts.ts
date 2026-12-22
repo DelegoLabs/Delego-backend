@@ -22,14 +22,14 @@ export interface CreateDiscountDTO {
 export const CreateDiscountSchema: z.ZodType<CreateDiscountDTO> = z
   .object({
     code: z
-      .string({ required_error: "Promo code is required" })
+      .string({ error: "Promo code is required" })
       .min(1, "Promo code cannot be empty")
       .regex(/^[A-Z0-9]+$/, "Promo code must contain only alphanumeric uppercase characters"),
     discountType: z.enum(["percentage", "fixed_stroops"], {
-      required_error: "Discount type is required (percentage or fixed_stroops)",
+      error: "Discount type is required (percentage or fixed_stroops)",
     }),
     discountValue: z
-      .string({ required_error: "Discount value is required" })
+      .string({ error: "Discount value is required" })
       .min(1, "Discount value is required")
       .refine((val) => {
         const num = Number(val);
@@ -45,10 +45,10 @@ export const CreateDiscountSchema: z.ZodType<CreateDiscountDTO> = z
       .positive("maxUses must be greater than zero")
       .optional(),
     validFrom: z
-      .string({ required_error: "validFrom date is required" })
+      .string({ error: "validFrom date is required" })
       .refine((val) => !isNaN(Date.parse(val)), "validFrom must be a valid ISO date string"),
     validUntil: z
-      .string({ required_error: "validUntil date is required" })
+      .string({ error: "validUntil date is required" })
       .refine((val) => !isNaN(Date.parse(val)), "validUntil must be a valid ISO date string"),
   })
   .refine(
@@ -168,7 +168,7 @@ export async function createDiscountHandler(
 
     const validationResult = CreateDiscountSchema.safeParse(rawBody);
     if (!validationResult.success) {
-      const details = validationResult.error.errors.map((err) => ({
+      const details = validationResult.error.issues.map((err) => ({
         field: err.path.join("."),
         message: err.message,
       }));

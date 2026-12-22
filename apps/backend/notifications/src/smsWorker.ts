@@ -126,7 +126,6 @@ export async function sendSmsNotification(
     return result;
   } catch (err) {
     clearTimeout(timeoutId);
-    const message = err instanceof Error ? err.message : String(err);
     const isAbort = err instanceof DOMException && err.name === 'AbortError';
 
     if (isAbort) {

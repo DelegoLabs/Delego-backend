@@ -875,7 +875,7 @@ export function registerRoutes(
               return {
                 id: tx.id,
                 hash: tx.hash,
-                ledger: tx.ledger_attr || tx.ledger,
+                ledger: tx.ledger_attr,
                 type,
                 direction,
                 amount,

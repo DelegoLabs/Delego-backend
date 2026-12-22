@@ -11,7 +11,7 @@ import type { StellarNetwork } from "@delegolabs/types";
 import { vaultService } from "../src/vault.js";
 import { createLogger } from "@delegolabs/utils";
 import { normalizeStellarAddress } from "../src/normalizeStellarAddress.js";
-import { createHorizonServer, isMockModeEnabled } from "../src/stellar/mockHorizon.js";
+import { createHorizonServer } from "../src/stellar/mockHorizon.js";
 
 const log = createLogger("wallet:stellar:recovery", process.env.LOG_LEVEL ?? "info");
 

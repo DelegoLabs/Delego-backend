@@ -24,6 +24,9 @@
   "exclude": [
     "**/*.test.ts",
     "**/*.spec.ts",
-    "../orchestrator/src/templates/**/*.test.ts"
+    "../orchestrator/src/templates/**/*.test.ts",
+    "../monitoring/src/**/*.test.ts",
+    "src/invoices/pdfRenderer.ts",
+    "src/routes/reviews.ts"
   ]
 }

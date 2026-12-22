@@ -1,4 +1,4 @@
-import { Operation, TransactionBuilder, Keypair, Networks, Address, nativeToScVal } from "@stellar/stellar-sdk";
+import { Operation, TransactionBuilder, Keypair, Networks, Address, nativeToScVal, rpc } from "@stellar/stellar-sdk";
 import type { TransactionRequest, TransactionResult } from "@delegolabs/types";
 import { vaultService } from "./vault.js";
 import { createLogger, withSpan } from "@delegolabs/utils";
