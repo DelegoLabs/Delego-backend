@@ -14,7 +14,17 @@ export const SIGNATURE_ALGORITHM = "SHA256";
 export const DEFAULT_BASE_URL = "http://localhost:3000";
 
 function canonicalizeObject(obj: unknown): string {
-  return JSON.stringify(obj, Object.keys(obj as object).sort());
+  if (Array.isArray(obj)) {
+    return "[" + obj.map(canonicalizeObject).join(",") + "]";
+  }
+  if (obj !== null && typeof obj === "object") {
+    const sortedKeys = Object.keys(obj as object).sort();
+    const pairs = sortedKeys.map(
+      (key) => JSON.stringify(key) + ":" + canonicalizeObject((obj as Record<string, unknown>)[key]),
+    );
+    return "{" + pairs.join(",") + "}";
+  }
+  return JSON.stringify(obj);
 }
 
 function sha256Hex(data: string): string {
@@ -104,6 +114,11 @@ export class A2ANegotiator {
 
   setMerchantPublicKey(publicKeyPem: string): void {
     (this as any).merchantPublicKeyPem = publicKeyPem;
+  }
+
+  isOfferExpired(offer: NegotiationOffer, timestamp: number, nowMs: number = Date.now()): boolean {
+    const ttlMs = (offer as any).ttlSeconds ?? DEFAULT_OFFER_TTL_SECONDS;
+    return nowMs - timestamp > ttlMs * 1000;
   }
 
   private createSession(sessionId: string, merchantEndpoint: string): NegotiationSession {

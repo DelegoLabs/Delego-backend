@@ -2,7 +2,7 @@ import { Operation, TransactionBuilder, Keypair, Networks, Address, nativeToScVa
 import type { TransactionRequest, TransactionResult } from "@delegolabs/types";
 import { vaultService } from "./vault.js";
 import { createLogger, withSpan } from "@delegolabs/utils";
-import { createHorizonServer, isMockModeEnabled } from "../stellar/mockHorizon.js";
+import { createHorizonServer, isMockModeEnabled } from "./stellar/mockHorizon.js";
 
 const log = createLogger("wallet:batchSubmitter", process.env.LOG_LEVEL ?? "info");
 

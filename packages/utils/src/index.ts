@@ -13,6 +13,11 @@ export {
   containsPii,
 } from "./piiMasking.js";
 export {
+  EMBEDDING_DIMENSIONS,
+  openAIEmbed,
+  type OpenAIEmbedOptions,
+} from "./openAIEmbedding.js";
+export {
   DEFAULT_WEBSOCKET_MONITOR_CONFIG,
   enableSocketKeepAlive,
   WebSocketStallMonitor,
@@ -25,7 +30,11 @@ export {
   type StallReason,
   type StallMonitorOptions,
 } from "./websocketMonitor.js";
-export { CORRELATION_ID_HEADER, correlationMiddleware, fetchWithCorrelation } from "./correlation.js";
+export {
+  CORRELATION_ID_HEADER,
+  correlationMiddleware,
+  fetchWithCorrelation,
+} from "./correlation.js";
 export { stroopsToDisplay, displayToStroops } from "./currency.js";
 export { addDecimalStrings, sumDecimalStrings } from "./decimalMath.js";
 export {
@@ -127,6 +136,8 @@ export {
   checkQueryComplexity,
   paginatedFieldCost,
   DEFAULT_FIELD_COST,
+  DEFAULT_MAX_ALIASES,
+  countGraphQLAliases,
   type QueryNode,
   type FieldCostEstimator,
   type QueryComplexityConfig,
@@ -250,7 +261,11 @@ export {
   type ValidationErrorList,
 } from "./securityEventDetection.js";
 export { requireAuth } from "./auth.js";
-export { requireServiceAuth, SERVICE_AUTH_HEADER, type ServiceAuthOptions } from "./serviceAuth.js";
+export {
+  requireServiceAuth,
+  SERVICE_AUTH_HEADER,
+  type ServiceAuthOptions,
+} from "./serviceAuth.js";
 export {
   generateApiKey,
   verifyApiKey,
@@ -329,5 +344,7 @@ export * from "./audit/index.js";
 export * from "./encryption/index.js";
 export * from "./carrier/index.js";
 export * from "./containerDigest.js";
+// Includes the canonical `tracedFetch`, `initTelemetry` and `withSpan`. An explicit
+// export of the same name above would silently shadow these.
 export * from "./telemetry/index.js";
 export * from "./magicBytes.js";

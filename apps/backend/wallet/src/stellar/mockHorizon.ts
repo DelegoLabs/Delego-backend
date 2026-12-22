@@ -8,6 +8,8 @@
 import type { Horizon } from "@stellar/stellar-sdk";
 import { createLogger } from "@delegolabs/utils";
 
+export { isMockModeEnabled } from "../../stellar/networkConfig.js";
+
 const log = createLogger("wallet:stellar:mockHorizon", process.env.LOG_LEVEL ?? "info");
 
 // In-memory state for mock accounts

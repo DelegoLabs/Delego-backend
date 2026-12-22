@@ -24,7 +24,7 @@ export interface PenTestFinding {
   id: string;
   title: string;
   severity: PenTestSeverity;
-  cvwsScore: number;
+  cvssScore: number;
   cwe: string;
   description: string;
   impact: string;

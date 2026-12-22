@@ -15,6 +15,10 @@ import {
   estimateTransactionFeeWithServer,
   clearFeeCache,
   getCachedFeeEstimate,
+  invalidateFeeCache,
+  setSurgePricingConfig,
+  getSurgePricingConfig,
+  type SurgePricingConfig,
 } from "./feeEstimator.js";
 
 describe("feeEstimator", () => {
@@ -23,6 +27,7 @@ describe("feeEstimator", () => {
 
   beforeEach(() => {
     clearFeeCache();
+    setSurgePricingConfig({ enabled: true, surgeThresholdMultiplier: 2 });
 
     // Default valid fee stats response
     mockFeeStats = {
@@ -188,6 +193,7 @@ describe("feeEstimator", () => {
 
   describe("caching behavior", () => {
     it("should cache fee estimates for 30 seconds", async () => {
+      setSurgePricingConfig({ enabled: false });
       await estimateTransactionFeeWithServer(mockHorizonServer);
       await estimateTransactionFeeWithServer(mockHorizonServer);
 
@@ -415,6 +421,141 @@ describe("feeEstimator", () => {
       expect(["p50", "p95", "p99"]).toContain(p50.percentile);
       expect(["p50", "p95", "p99"]).toContain(p95.percentile);
       expect(["p50", "p95", "p99"]).toContain(p99.percentile);
+    });
+  });
+  describe("invalidateFeeCache", () => {
+    it("should explicitly invalidate the cache", async () => {
+      await estimateTransactionFeeWithServer(mockHorizonServer);
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1);
+
+      invalidateFeeCache();
+
+      await estimateTransactionFeeWithServer(mockHorizonServer);
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(2);
+    });
+
+    it("should return null from getCachedFeeEstimate after invalidation", async () => {
+      await estimateTransactionFeeWithServer(mockHorizonServer);
+      expect(getCachedFeeEstimate()).not.toBeNull();
+
+      invalidateFeeCache();
+
+      expect(getCachedFeeEstimate()).toBeNull();
+    });
+  });
+
+  describe("surge pricing bypass", () => {
+    it("should bypass cache when surge pricing exceeds threshold", async () => {
+      // The cached fee is already above the threshold (500 / 100 = 5).
+      mockFeeStats.max_fee = {
+        p10: 500, p20: 500, p30: 500, p40: 500, p50: 500, p60: 500,
+        p70: 500, p80: 500, p90: 500, p95: 500, p99: 500,
+      };
+      mockFeeStats.last_ledger_base_fee = 100;
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1);
+
+      // An above-threshold cached estimate causes the next call to refetch.
+      mockFeeStats.max_fee = {
+        p10: 500, p20: 500, p30: 500, p40: 500, p50: 500, p60: 500,
+        p70: 500, p80: 500, p90: 500, p95: 500, p99: 500,
+      };
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(2);
+    });
+
+    it("should use cache when surge pricing is below threshold", async () => {
+      // First call - normal fee
+      mockFeeStats.max_fee = {
+        p10: 100, p20: 100, p30: 100, p40: 100, p50: 100, p60: 100,
+        p70: 100, p80: 100, p90: 100, p95: 100, p99: 100,
+      };
+      mockFeeStats.last_ledger_base_fee = 100;
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1);
+
+      // Second call - higher fee but still below 2x threshold (150/100 = 1.5)
+      mockFeeStats.max_fee = {
+        p10: 150, p20: 150, p30: 150, p40: 150, p50: 150, p60: 150,
+        p70: 150, p80: 150, p90: 150, p95: 150, p99: 150,
+      };
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1); // Cache hit
+    });
+
+    it("should respect custom surge threshold configuration", async () => {
+      // Set higher threshold
+      setSurgePricingConfig({ surgeThresholdMultiplier: 5.0 });
+
+      // First call
+      mockFeeStats.max_fee = {
+        p10: 300, p20: 300, p30: 300, p40: 300, p50: 300, p60: 300,
+        p70: 300, p80: 300, p90: 300, p95: 300, p99: 300,
+      };
+      mockFeeStats.last_ledger_base_fee = 100;
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1);
+
+      // Second call - 3x (still below 5x threshold)
+      mockFeeStats.max_fee = {
+        p10: 300, p20: 300, p30: 300, p40: 300, p50: 300, p60: 300,
+        p70: 300, p80: 300, p90: 300, p95: 300, p99: 300,
+      };
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1); // Cache hit
+
+      // Refresh to cache a 6x estimate; the subsequent call must bypass it.
+      invalidateFeeCache();
+      mockFeeStats.max_fee = {
+        p10: 600, p20: 600, p30: 600, p40: 600, p50: 600, p60: 600,
+        p70: 600, p80: 600, p90: 600, p95: 600, p99: 600,
+      };
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(2);
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(3); // Bypassed
+
+      // Reset config
+      setSurgePricingConfig({ surgeThresholdMultiplier: 2.0 });
+    });
+
+    it("should disable surge bypass when disabled", async () => {
+      setSurgePricingConfig({ enabled: false });
+
+      // First call
+      mockFeeStats.max_fee = {
+        p10: 500, p20: 500, p30: 500, p40: 500, p50: 500, p60: 500,
+        p70: 500, p80: 500, p90: 500, p95: 500, p99: 500,
+      };
+      mockFeeStats.last_ledger_base_fee = 100;
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1);
+
+      // Second call - high surge (would normally bypass)
+      mockFeeStats.max_fee = {
+        p10: 500, p20: 500, p30: 500, p40: 500, p50: 500, p60: 500,
+        p70: 500, p80: 500, p90: 500, p95: 500, p99: 500,
+      };
+
+      await estimateTransactionFeeWithServer(mockHorizonServer, "p95");
+      expect(mockHorizonServer.feeStats).toHaveBeenCalledTimes(1); // Cache hit (disabled)
+
+      // Reset config
+      setSurgePricingConfig({ enabled: true, surgeThresholdMultiplier: 2.0 });
+    });
+
+    it("should return current surge config", () => {
+      const config = getSurgePricingConfig();
+      expect(config).toHaveProperty("surgeThresholdMultiplier");
+      expect(config).toHaveProperty("enabled");
     });
   });
 });

@@ -23,7 +23,7 @@ export interface ServiceHealth {
   uptimeSeconds: number;
 }
 
-export type DependencyType = "database" | "redis" | "http" | "grpc" | "custom";
+export type DependencyType = "database" | "redis" | "http" | "grpc" | "s3" | "custom";
 
 export interface DependencyConfig {
   name: string;

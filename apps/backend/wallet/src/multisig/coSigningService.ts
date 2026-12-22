@@ -27,7 +27,7 @@ import type {
   MultiSigSession,
   SubmitCombinedTransaction,
 } from "./coSigningTypes.js";
-import { createHorizonServer, isMockModeEnabled } from "../../stellar/mockHorizon.js";
+import { createHorizonServer, isMockModeEnabled } from "../stellar/mockHorizon.js";
 
 const log = createLogger(
   "wallet:multisig:cosigning",

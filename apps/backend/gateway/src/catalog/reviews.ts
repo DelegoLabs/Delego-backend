@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Op } from "sequelize";
 import type { Route } from "@delegolabs/utils";
-import { route, createLogger, validatePublicKey } from "@delegolabs/utils";
+import { route, createLogger } from "@delegolabs/utils";
 import { extractAuth, getAuthenticatedUserContext } from "../../middleware/auth.js";
 import { validateSchema, ReviewSubmissionSchema, ReviewAppealSchema, ReviewModerationSchema, AdminVerdictSchema } from "../../src/validation.js";
 import { readJsonBody, InvalidJsonError, BodyTooLargeError } from "../../src/request.js";

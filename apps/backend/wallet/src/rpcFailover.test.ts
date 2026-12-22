@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import {
   RpcNodePool,
   chooseBestHealthyNode,
@@ -85,7 +85,7 @@ describe("#527 RpcNodePool", () => {
       const pool = new RpcNodePool({ urls: ["https://rpc-a", "https://rpc-b"], pingIntervalMs: 0 });
       pool.recordFailure("https://rpc-a");
       pool.recordFailure("https://rpc-b");
-      expect(pool.getActiveNode()?.url).toBeDefined();
+      expect(pool.getActiveNode()?.url).toBeUndefined();
     });
   });
 
@@ -166,6 +166,85 @@ describe("#527 RpcNodePool", () => {
       pool.stop();
       pool.stop(); // idempotent
       expect(true).toBe(true);
+    });
+  });
+
+  describe("cooldown and half-open recovery", () => {
+    it("excludes cooling nodes and probes only one concurrently", async () => {
+      let clock = 1000;
+      let probeCalls = 0;
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "https://rpc-a/health") {
+          probeCalls += 1;
+          return new Response("ok", { status: 200 });
+        }
+        if (url === "https://rpc-a") {
+          return new Response(JSON.stringify({ result: { sequence: 42 } }), { status: 200 });
+        }
+        if (url.endsWith("/health")) return new Response("ok", { status: 200 });
+        return new Response(JSON.stringify({ result: { sequence: 43 } }), { status: 200 });
+      }) as typeof fetch;
+      const pool = new RpcNodePool({
+        urls: ["https://rpc-a", "https://rpc-b"],
+        pingIntervalMs: 0,
+        cooldownMs: 100,
+        maxCooldownMs: 400,
+        now: () => clock,
+        fetchImpl,
+      });
+
+      pool.recordFailure("https://rpc-a");
+      expect(pool.getHealthyNodes().map((node) => node.url)).not.toContain("https://rpc-a");
+      expect(pool.getNextNode()?.url).toBe("https://rpc-b");
+
+      clock = 1099;
+      await Promise.all([pool.pingNode("https://rpc-a"), pool.pingNode("https://rpc-a")]);
+      expect(probeCalls).toBe(0);
+
+      clock = 1100;
+      await Promise.all([pool.pingNode("https://rpc-a"), pool.pingNode("https://rpc-a")]);
+      expect(probeCalls).toBe(1);
+      expect(pool.getNode("https://rpc-a")?.state).toBe("healthy");
+    });
+
+    it("returns a failed probe to cooldown with backoff", async () => {
+      let clock = 500;
+      const pool = new RpcNodePool({
+        urls: ["https://rpc-a"],
+        pingIntervalMs: 0,
+        cooldownMs: 50,
+        maxCooldownMs: 200,
+        now: () => clock,
+        fetchImpl: healthFetch({ "https://rpc-a": 0 }),
+      });
+      pool.recordFailure("https://rpc-a");
+      const firstCooldown = pool.getNode("https://rpc-a")?.cooldownUntilMs;
+      clock = firstCooldown!;
+      await pool.pingNode("https://rpc-a");
+      const failedProbeCooldown = pool.getNode("https://rpc-a")?.cooldownUntilMs;
+      expect(pool.getNode("https://rpc-a")?.state).toBe("open");
+      expect(failedProbeCooldown).toBeGreaterThan(firstCooldown!);
+
+      clock = failedProbeCooldown!;
+      await pool.pingNode("https://rpc-a");
+      expect(pool.getNode("https://rpc-a")?.state).toBe("open");
+    });
+
+    it("does not leave half-open state after probe exceptions", async () => {
+      let clock = 1000;
+      const pool = new RpcNodePool({
+        urls: ["https://rpc-a"],
+        pingIntervalMs: 0,
+        cooldownMs: 10,
+        now: () => clock,
+        fetchImpl: (async () => { throw new Error("network down"); }) as typeof fetch,
+      });
+      pool.recordFailure("https://rpc-a");
+      clock = 1010;
+      await pool.pingNode("https://rpc-a");
+      expect(pool.getNode("https://rpc-a")?.state).toBe("open");
+      expect(pool.getNode("https://rpc-a")?.probeInProgress).toBe(false);
     });
   });
 

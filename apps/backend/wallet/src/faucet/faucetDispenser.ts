@@ -11,7 +11,7 @@ import { Redis } from "ioredis";
 import { createLogger, type Logger } from "@delegolabs/utils";
 import type { FaucetRequest, FaucetResponse } from "@delegolabs/types";
 import { Horizon, Asset, TransactionBuilder, Operation, Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
-import { createHorizonServer, isMockModeEnabled } from "../../stellar/mockHorizon.js";
+import { createHorizonServer, isMockModeEnabled } from "../stellar/mockHorizon.js";
 
 const log = createLogger("wallet:faucetDispenser", process.env.LOG_LEVEL ?? "info");
 

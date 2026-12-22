@@ -191,8 +191,9 @@ export const defaultQueryLogSanitizer: QueryLogSanitizer = {
 export function createSanitizingQueryLogger(
   sink: (message: string) => void,
   sanitizer: QueryLogSanitizer = defaultQueryLogSanitizer,
-): (sqlQuery: string, params?: unknown[]) => void {
-  return (sqlQuery: string, params: unknown[] = []) => {
+): (sqlQuery: string, paramsOrTiming?: unknown) => void {
+  return (sqlQuery: string, paramsOrTiming?: unknown) => {
+    const params = Array.isArray(paramsOrTiming) ? paramsOrTiming : [];
     const { safeQuery } = sanitizer.sanitize(sqlQuery, params);
     sink(safeQuery);
   };

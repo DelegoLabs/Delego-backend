@@ -1,9 +1,9 @@
-import { Keypair, Horizon, TransactionBuilder, Networks } from "@stellar/stellar-sdk";
+import { Keypair, TransactionBuilder, Networks } from "@stellar/stellar-sdk";
 import type { WalletAccount, StellarNetwork } from "@delegolabs/types";
 import { vaultService } from "../src/vault.js";
 import { createLogger } from "@delegolabs/utils";
 import { normalizeStellarAddress } from "../src/normalizeStellarAddress.js";
-import { createHorizonServer, isMockModeEnabled } from "./mockHorizon.js";
+import { createHorizonServer, isMockModeEnabled } from "../src/stellar/mockHorizon.js";
 
 const log = createLogger("wallet:stellar:account", process.env.LOG_LEVEL ?? "info");
 
@@ -219,7 +219,7 @@ export const accountService: AccountService = {
       } else if (isMockModeEnabled()) {
         log.info("Mock mode enabled - skipping Friendbot funding", { address, network });
         // Pre-configure mock account with test balance
-        const { setMockAccount } = await import("./mockHorizon.js");
+        const { setMockAccount } = await import("../src/stellar/mockHorizon.js");
         setMockAccount(address, { balances: [{ asset_type: "native", balance: "10000.0000000" }] });
       } else {
         log.warn("Account generated for mainnet. Please fund it manually.", { address });

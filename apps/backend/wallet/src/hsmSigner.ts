@@ -1,8 +1,8 @@
 import type { VaultService } from "./vault.js";
 
 export interface HSMKeySignerAdapter {
-  sign(data: Buffer, keyId: string): Promise<Buffer>;
-  getPublicKey(keyId: string): Promise<string>;
+  sign(data: Buffer, keyId: string, signal?: AbortSignal): Promise<Buffer>;
+  getPublicKey(keyId: string, signal?: AbortSignal): Promise<string>;
 }
 
 export interface HsmKeySignerOptions {
@@ -10,18 +10,32 @@ export interface HsmKeySignerOptions {
   fallbackVault?: Pick<VaultService, "getKey" | "listPublicKeys">;
   defaultKeyId?: string;
   enabled?: boolean;
+  /** Per-request HSM timeout. Default: 5000 ms. */
+  timeoutMs?: number;
 }
+
+export type HsmSignerErrorCode =
+  | "HSM_REQUEST_TIMEOUT"
+  | "HSM_UNAVAILABLE"
+  | "HSM_UNKNOWN_KEY_VERSION"
+  | "KEY_SIGNER_MISSING_KEY_ID"
+  | "KEY_SIGNER_EMPTY_SIGNATURE"
+  | "KEY_SIGNER_EMPTY_PUBLIC_KEY"
+  | "KEY_SIGNER_KEY_NOT_FOUND";
 
 export class HsmKeySignerError extends Error {
   constructor(
     message: string,
-    public readonly code: string,
-    public readonly retryable = false
+    public readonly code: HsmSignerErrorCode | string,
+    public readonly retryable = false,
+    options?: ErrorOptions
   ) {
-    super(message);
+    super(message, options);
     this.name = "HsmKeySignerError";
   }
 }
+
+export { HsmKeySignerError as HsmSignerError };
 
 function isDevelopmentEnvironment(): boolean {
   return ["development", "dev", "test"].includes((process.env.NODE_ENV ?? "").toLowerCase());
@@ -39,7 +53,7 @@ function resolveEffectiveKeyId(requestedKeyId: string, defaultKeyId: string): st
   return effective;
 }
 
-function buildDefaultAdapter(): HSMKeySignerAdapter {
+function buildDefaultAdapter(_timeoutMs: number): HSMKeySignerAdapter {
   const endpoint = process.env.WALLET_HSM_ENDPOINT?.trim();
   const token = process.env.WALLET_HSM_TOKEN?.trim() || process.env.WALLET_HSM_API_KEY?.trim();
 
@@ -63,20 +77,40 @@ function buildDefaultAdapter(): HSMKeySignerAdapter {
   }
 
   return {
-    async sign(data: Buffer, keyId: string): Promise<Buffer> {
-      const response = await fetch(`${endpoint.replace(/\/$/, "")}/sign`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ keyId, data: data.toString("base64") }),
-      });
+    async sign(data: Buffer, keyId: string, signal?: AbortSignal): Promise<Buffer> {
+      let response: Response;
+      try {
+        response = await fetch(`${endpoint.replace(/\/$/, "")}/sign`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ keyId, data: data.toString("base64") }),
+          signal,
+        });
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+          throw new HsmKeySignerError("HSM signing request timed out", "HSM_REQUEST_TIMEOUT", true, {
+            cause: error,
+          });
+        }
+        throw new HsmKeySignerError("HSM is unreachable or unavailable", "HSM_UNAVAILABLE", true, {
+          cause: error,
+        });
+      }
 
       if (!response.ok) {
+        if (response.status === 404) {
+          throw new HsmKeySignerError(
+            "Unknown or unsupported HSM key version",
+            "HSM_UNKNOWN_KEY_VERSION",
+            false
+          );
+        }
         throw new HsmKeySignerError(
           `HSM signing request failed with status ${response.status}`,
-          "KEY_SIGNER_HSM_UNAVAILABLE",
+          "HSM_UNAVAILABLE",
           true
         );
       }
@@ -88,19 +122,39 @@ function buildDefaultAdapter(): HSMKeySignerAdapter {
 
       return Buffer.from(payload.signature, "base64");
     },
-    async getPublicKey(keyId: string): Promise<string> {
-      const response = await fetch(`${endpoint.replace(/\/$/, "")}/public-key/${encodeURIComponent(keyId)}`, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
+    async getPublicKey(keyId: string, signal?: AbortSignal): Promise<string> {
+      let response: Response;
+      try {
+        response = await fetch(`${endpoint.replace(/\/$/, "")}/public-key/${encodeURIComponent(keyId)}`, {
+          method: "GET",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          signal,
+        });
+      } catch (error) {
+        if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+          throw new HsmKeySignerError("HSM request timed out", "HSM_REQUEST_TIMEOUT", true, {
+            cause: error,
+          });
+        }
+        throw new HsmKeySignerError("HSM is unreachable or unavailable", "HSM_UNAVAILABLE", true, {
+          cause: error,
+        });
+      }
 
       if (!response.ok) {
+        if (response.status === 404) {
+          throw new HsmKeySignerError(
+            "Unknown or unsupported HSM key version",
+            "HSM_UNKNOWN_KEY_VERSION",
+            false
+          );
+        }
         throw new HsmKeySignerError(
           `HSM public key request failed with status ${response.status}`,
-          "KEY_SIGNER_HSM_UNAVAILABLE",
+          "HSM_UNAVAILABLE",
           true
         );
       }
@@ -120,17 +174,56 @@ export class HsmKeySigner {
   private readonly fallbackVault?: Pick<VaultService, "getKey" | "listPublicKeys">;
   private readonly defaultKeyId: string;
   private readonly enabled: boolean;
+  private readonly timeoutMs: number;
 
   constructor(options: HsmKeySignerOptions = {}) {
     const fallbackEnabled = resolveBoolean(options.enabled, true);
-    this.adapter = options.adapter ?? buildDefaultAdapter();
+    const timeoutMs =
+      options.timeoutMs ??
+      (Number(process.env.WALLET_HSM_TIMEOUT_MS) || 5000);
+    this.timeoutMs =
+      Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000;
+    this.adapter = options.adapter ?? buildDefaultAdapter(this.timeoutMs);
     this.fallbackVault = options.fallbackVault;
     this.defaultKeyId = options.defaultKeyId ?? process.env.WALLET_HSM_KEY_ID ?? "";
     this.enabled = fallbackEnabled && (process.env.WALLET_HSM_ENABLED?.trim().toLowerCase() !== "false");
   }
 
+  private async executeWithTimeout<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new HsmKeySignerError(
+          "HSM request timed out",
+          "HSM_REQUEST_TIMEOUT",
+          true
+        ));
+      }, this.timeoutMs);
+      timer.unref?.();
+    });
+
+    try {
+      return await Promise.race([operation(controller.signal), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private shouldFallback(error: unknown): boolean {
     if (!this.fallbackVault) {
+      return false;
+    }
+    if (
+      error instanceof HsmKeySignerError &&
+      (error.code === "HSM_UNAVAILABLE" || error.code === "HSM_REQUEST_TIMEOUT")
+    ) {
+      return true;
+    }
+    if (error instanceof HsmKeySignerError) {
       return false;
     }
     if (isDevelopmentEnvironment()) {
@@ -163,8 +256,35 @@ export class HsmKeySigner {
     }
 
     try {
-      return await this.adapter.sign(data, resolveEffectiveKeyId(keyId, this.defaultKeyId));
+      return await this.executeWithTimeout((signal) =>
+        this.adapter.sign(data, resolveEffectiveKeyId(keyId, this.defaultKeyId), signal)
+      );
     } catch (error) {
+      if (error instanceof HsmKeySignerError) {
+        if (this.shouldFallback(error)) {
+          return this.fallbackSign(data, keyId);
+        }
+        throw error;
+      }
+      if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+        throw new HsmKeySignerError("HSM request timed out", "HSM_REQUEST_TIMEOUT", true, {
+          cause: error,
+        });
+      }
+      if (
+        error instanceof Error &&
+        (error.message.toLowerCase().includes("network") ||
+          error.message.toLowerCase().includes("connection") ||
+          error.message.toLowerCase().includes("refused"))
+      ) {
+        const unavailable = new HsmKeySignerError("HSM is unreachable or unavailable", "HSM_UNAVAILABLE", true, {
+          cause: error,
+        });
+        if (this.shouldFallback(unavailable)) {
+          return this.fallbackSign(data, keyId);
+        }
+        throw unavailable;
+      }
       if (this.shouldFallback(error)) {
         return this.fallbackSign(data, keyId);
       }
@@ -178,8 +298,35 @@ export class HsmKeySigner {
     }
 
     try {
-      return await this.adapter.getPublicKey(resolveEffectiveKeyId(keyId, this.defaultKeyId));
+      return await this.executeWithTimeout((signal) =>
+        this.adapter.getPublicKey(resolveEffectiveKeyId(keyId, this.defaultKeyId), signal)
+      );
     } catch (error) {
+      if (error instanceof HsmKeySignerError) {
+        if (this.shouldFallback(error)) {
+          return this.fallbackGetPublicKey(keyId);
+        }
+        throw error;
+      }
+      if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+        throw new HsmKeySignerError("HSM request timed out", "HSM_REQUEST_TIMEOUT", true, {
+          cause: error,
+        });
+      }
+      if (
+        error instanceof Error &&
+        (error.message.toLowerCase().includes("network") ||
+          error.message.toLowerCase().includes("connection") ||
+          error.message.toLowerCase().includes("refused"))
+      ) {
+        const mapped = new HsmKeySignerError("HSM is unreachable or unavailable", "HSM_UNAVAILABLE", true, {
+          cause: error,
+        });
+        if (this.shouldFallback(mapped)) {
+          return this.fallbackGetPublicKey(keyId);
+        }
+        throw mapped;
+      }
       if (this.shouldFallback(error)) {
         return this.fallbackGetPublicKey(keyId);
       }

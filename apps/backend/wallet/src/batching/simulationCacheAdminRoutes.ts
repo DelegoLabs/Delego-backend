@@ -119,7 +119,9 @@ export function registerSimulationCacheAdminRoutes(): Route[] {
           const STELLAR_STRKEY_RE = /^[GC][A-Z2-7]{55}$/;
           const scArgs = args.map((arg) => {
             if (typeof arg === "string" && STELLAR_STRKEY_RE.test(arg)) {
-              try { return Address.fromString(arg).toScVal(); } catch {}
+              try { return Address.fromString(arg).toScVal(); } catch (err) {
+                log.warn("Failed to convert arg to ScVal as Address, falling back to nativeToScVal", { arg, error: err instanceof Error ? err.message : String(err) });
+              }
             }
             return nativeToScVal(arg);
           });

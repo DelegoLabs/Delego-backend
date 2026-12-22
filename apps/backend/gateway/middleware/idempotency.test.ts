@@ -3,13 +3,15 @@
  *
  * Exercises the middleware end-to-end against an in-memory Redis double:
  * first execution claims and completes the key, replays return the cached
- * response, concurrent duplicates get 409, 5xx releases the claim, and
- * Redis outages fail open.
+ * response, concurrent duplicates get 409, reused keys with another body get
+ * 422, records expire, 5xx releases the claim, and Redis outages fail open.
  */
 
-import { describe, it, expect, vi } from "vitest";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { IncomingMessage, type ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import {
+  idempotencyBodyCapture,
   idempotencyMiddleware,
   type IdempotencyRedisClient,
 } from "./idempotency.js";
@@ -37,6 +39,30 @@ function createMockReq(options: {
   } as unknown as IncomingMessage;
 }
 
+/** A real IncomingMessage, so body buffering runs against actual stream semantics. */
+function createBodyReq(idempotencyKey: string, body: string): IncomingMessage {
+  const req = new IncomingMessage(new Socket());
+  req.method = "POST";
+  req.url = "/api/v1/orders";
+  req.headers = {
+    "idempotency-key": idempotencyKey,
+    "content-length": String(Buffer.byteLength(body)),
+  };
+  req.push(Buffer.from(body));
+  req.complete = true;
+  req.push(null);
+  return req;
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString()));
+    req.on("end", () => resolve(body));
+    req.on("error", reject);
+  });
+}
+
 function createMockRes(): MockResponse {
   const res = {
     statusCode: 0,
@@ -58,16 +84,28 @@ function createMockRes(): MockResponse {
   return res as unknown as MockResponse;
 }
 
-/** In-memory Redis double covering get/set/del with EX support. */
+/** In-memory Redis double covering get/set/del with EX and NX support. */
 function buildMockRedis(): IdempotencyRedisClient & { store: Map<string, string> } {
   const store = new Map<string, string>();
+  const expiresAt = new Map<string, number>();
+  const evictIfExpired = (key: string) => {
+    if ((expiresAt.get(key) ?? Infinity) <= Date.now()) {
+      store.delete(key);
+      expiresAt.delete(key);
+    }
+  };
   return {
     store,
     async get(key) {
+      evictIfExpired(key);
       return store.get(key) ?? null;
     },
-    async set(key, value, _mode?, _ttl?) {
+    async set(key, value, mode?, ttl?, condition?) {
+      evictIfExpired(key);
+      if (condition === "NX" && store.has(key)) return null;
       store.set(key, value);
+      if (mode === "EX" && ttl !== undefined) expiresAt.set(key, Date.now() + ttl * 1000);
+      else expiresAt.delete(key);
       return "OK";
     },
     async del(key) {
@@ -307,5 +345,154 @@ describe("idempotencyMiddleware", () => {
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(redis.store.size).toBe(0);
+  });
+
+  describe("concurrent in-flight keys", () => {
+    it("lets only one of several simultaneous requests execute", async () => {
+      const middleware = idempotencyMiddleware({ redisClient: buildMockRedis() });
+      const next = vi.fn();
+      const responses = [createMockRes(), createMockRes(), createMockRes()];
+
+      await Promise.all(
+        responses.map((res) =>
+          middleware(createBodyReq("key-race", '{"qty":1}'), res, next),
+        ),
+      );
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(responses.filter((res) => res.statusCode === 409)).toHaveLength(2);
+    });
+
+    it("returns 409 while the first runs and replays once it finishes", async () => {
+      const middleware = idempotencyMiddleware({ redisClient: buildMockRedis() });
+      const next = vi.fn();
+
+      const first = createMockRes();
+      await middleware(createBodyReq("key-slow", '{"qty":1}'), first, next);
+
+      const during = createMockRes();
+      await middleware(createBodyReq("key-slow", '{"qty":1}'), during, next);
+      expect(during.statusCode).toBe(409);
+      expect(JSON.parse(during.body).error.code).toBe("IDEMPOTENCY_KEY_IN_PROGRESS");
+
+      respondWith(first, 201, { data: { id: "order-1" }, error: null });
+
+      const after = createMockRes();
+      await middleware(createBodyReq("key-slow", '{"qty":1}'), after, next);
+      expect(after.statusCode).toBe(201);
+      expect(after.headers["Idempotency-Replayed"]).toBe("true");
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("mismatched payloads", () => {
+    it.each(["completed", "in_progress"])(
+      "returns 422 when a key with a %s record is reused with another body",
+      async (status) => {
+        const middleware = idempotencyMiddleware({ redisClient: buildMockRedis() });
+        const first = createMockRes();
+        await middleware(createBodyReq("key-mismatch", '{"qty":1}'), first, vi.fn());
+        if (status === "completed") {
+          respondWith(first, 201, { data: { id: "order-1" }, error: null });
+        }
+
+        const second = createMockRes();
+        const next = vi.fn();
+        await middleware(createBodyReq("key-mismatch", '{"qty":2}'), second, next);
+
+        expect(next).not.toHaveBeenCalled();
+        expect(second.statusCode).toBe(422);
+        expect(JSON.parse(second.body).error.code).toBe("IDEMPOTENCY_KEY_REUSED");
+        expect(second.headers["Idempotency-Replayed"]).toBeUndefined();
+      },
+    );
+
+    it("still compares bodies drained between capture and the middleware", async () => {
+      const capture = idempotencyBodyCapture();
+      const middleware = idempotencyMiddleware({ redisClient: buildMockRedis() });
+      const send = async (body: string) => {
+        const req = createBodyReq("key-drained", body);
+        const res = createMockRes();
+        await capture(req, res, vi.fn());
+        expect(await readBody(req)).toBe(body);
+        await middleware(req, res, () => respondWith(res, 201, { data: null, error: null }));
+        return res.statusCode;
+      };
+
+      expect(await send('{"qty":1}')).toBe(201);
+      expect(await send('{"qty":2}')).toBe(422);
+    });
+
+    it("leaves the body readable for the route handler", async () => {
+      const middleware = idempotencyMiddleware({ redisClient: buildMockRedis() });
+      const req = createBodyReq("key-readable", '{"qty":1}');
+      const next = vi.fn();
+
+      await middleware(req, createMockRes(), next);
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(await readBody(req)).toBe('{"qty":1}');
+    });
+  });
+
+  describe("TTL expiration", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    });
+
+    /** Sends a request and reports whether it reached the handler. */
+    async function executes(
+      middleware: ReturnType<typeof idempotencyMiddleware>,
+      respond: boolean,
+    ): Promise<boolean> {
+      const res = createMockRes();
+      const next = vi.fn(() => {
+        if (respond) respondWith(res, 201, { data: null, error: null });
+      });
+      await middleware(createBodyReq("key-ttl", '{"qty":1}'), res, next);
+      return next.mock.calls.length === 1;
+    }
+
+    it("re-executes once the completed record expires", async () => {
+      const middleware = idempotencyMiddleware({ redisClient: buildMockRedis(), ttlSeconds: 60 });
+
+      expect(await executes(middleware, true)).toBe(true);
+      vi.advanceTimersByTime(59_000);
+      expect(await executes(middleware, true)).toBe(false);
+      vi.advanceTimersByTime(1_000);
+      expect(await executes(middleware, true)).toBe(true);
+    });
+
+    it("releases an abandoned claim after the claim TTL", async () => {
+      const middleware = idempotencyMiddleware({
+        redisClient: buildMockRedis(),
+        claimTtlSeconds: 10,
+      });
+
+      expect(await executes(middleware, false)).toBe(true);
+      vi.advanceTimersByTime(9_000);
+      expect(await executes(middleware, false)).toBe(false);
+      vi.advanceTimersByTime(1_000);
+      expect(await executes(middleware, false)).toBe(true);
+    });
+
+    it.each([
+      ["120", "30", 120, 30],
+      ["0", "soon", 86_400, 300],
+    ])("reads TTLs from the environment (%s, %s)", async (ttl, claimTtl, expected, expectedClaim) => {
+      vi.stubEnv("GATEWAY_IDEMPOTENCY_TTL_SECONDS", ttl);
+      vi.stubEnv("GATEWAY_IDEMPOTENCY_CLAIM_TTL_SECONDS", claimTtl);
+      const redis = buildMockRedis();
+      const set = vi.spyOn(redis, "set");
+
+      await executes(idempotencyMiddleware({ redisClient: redis }), true);
+
+      expect(set.mock.calls.map((call) => call[3])).toEqual([expectedClaim, expected]);
+    });
   });
 });

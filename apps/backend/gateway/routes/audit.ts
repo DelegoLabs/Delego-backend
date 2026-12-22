@@ -53,20 +53,58 @@ export function _resetPoolForTesting(): void {
 }
 
 const VALID_OPERATIONS: readonly AuditOperation[] = ["INSERT", "UPDATE", "DELETE"];
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 100;
 
 function isAdmin(req: IncomingMessage): boolean {
   const ctx = getAuthenticatedUserContext(req);
   return ctx?.roles?.includes("admin") ?? false;
 }
 
-/** Parse an ISO-8601 query param into a Date, or return an error message if it's present but invalid. */
-function parseDateParam(raw: string | null, field: string): { value?: Date; error?: string } {
-  if (raw === null) return {};
-  const date = new Date(raw);
+function parseIso8601(raw: string, field: string): { value?: Date; error?: string } {
+  // Accept calendar dates and date-times with Z or ±HH:mm offsets. Date-only
+  // and timezone-less values are normalized as UTC for a consistent contract.
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(raw);
+  if (!match) return { error: `${field} must be a valid ISO-8601 timestamp` };
+
+  const [, yearText, monthText, dayText, hourText = "00", minuteText = "00", secondText = "00", , offset] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > daysInMonth ||
+    hour > 23 || minute > 59 || second > 59
+  ) {
+    return { error: `${field} must be a valid ISO-8601 timestamp` };
+  }
+
+  if (offset && offset !== "Z") {
+    const compact = offset.replace(":", "");
+    const offsetHour = Number(compact.slice(1, 3));
+    const offsetMinute = Number(compact.slice(3, 5));
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return { error: `${field} must be a valid ISO-8601 timestamp` };
+    }
+  }
+
+  const normalized = raw.includes("Z") ? raw : raw.replace(/([+-]\d{2}:?\d{2})$/, (_m, zone: string) => zone);
+  const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) {
     return { error: `${field} must be a valid ISO-8601 timestamp` };
   }
   return { value: date };
+}
+
+function parseDateParam(raw: string | null, field: string): { value?: Date; error?: string } {
+  if (raw === null) return {};
+  if (raw.trim() === "") return { error: `${field} must be a valid ISO-8601 timestamp` };
+  return parseIso8601(raw, field);
 }
 
 /**
@@ -89,7 +127,12 @@ export async function auditLogQueryHandler(
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
   const params = url.searchParams;
 
-  const operationParam = params.get("operation");
+  const operationValues = params.getAll("operation");
+  if (operationValues.length > 1) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "operation must be supplied only once", req);
+    return;
+  }
+  const operationParam = operationValues[0] ?? null;
   if (operationParam !== null && !VALID_OPERATIONS.includes(operationParam as AuditOperation)) {
     sendApiError(
       res,
@@ -101,24 +144,63 @@ export async function auditLogQueryHandler(
     return;
   }
 
-  const sortParam = params.get("sort");
+  const sortValues = params.getAll("sort");
+  if (sortValues.length > 1) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "sort must be supplied only once", req);
+    return;
+  }
+  const sortParam = sortValues[0] ?? null;
   if (sortParam !== null && sortParam !== "asc" && sortParam !== "desc") {
     sendApiError(res, 400, "VALIDATION_ERROR", "sort must be 'asc' or 'desc'", req);
     return;
   }
 
-  const limitParam = params.get("limit");
-  let limit: number | undefined;
-  if (limitParam !== null) {
-    const parsed = Number(limitParam);
-    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+  const limitValues = params.getAll("limit");
+  if (limitValues.length > 1) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "limit must be supplied only once", req);
+    return;
+  }
+  let limit = DEFAULT_LIMIT;
+  if (limitValues[0] !== undefined) {
+    const rawLimit = limitValues[0];
+    if (!/^\d+$/.test(rawLimit)) {
+      sendApiError(res, 400, "VALIDATION_ERROR", "limit must be an integer between 1 and 100", req);
+      return;
+    }
+    const parsed = Number(rawLimit);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_LIMIT) {
       sendApiError(res, 400, "VALIDATION_ERROR", "limit must be an integer between 1 and 100", req);
       return;
     }
     limit = parsed;
   }
 
-  const from = parseDateParam(params.get("from"), "from");
+  const cursorValues = params.getAll("cursor");
+  if (cursorValues.length > 1) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "cursor must be supplied only once", req);
+    return;
+  }
+  const cursor = cursorValues[0];
+  if (cursor !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(cursor)) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "cursor must be a valid opaque cursor", req);
+    return;
+  }
+  if (cursor !== undefined && params.has("offset")) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "cursor and offset cannot be used together", req);
+    return;
+  }
+  if (params.has("offset")) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "offset is not supported; use cursor pagination", req);
+    return;
+  }
+
+  const fromValues = params.getAll("from");
+  const toValues = params.getAll("to");
+  if (fromValues.length > 1 || toValues.length > 1) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "from and to must each be supplied only once", req);
+    return;
+  }
+  const from = parseDateParam(fromValues[0] ?? null, "from");
   if (from.error) {
     sendApiError(res, 400, "VALIDATION_ERROR", from.error, req);
     return;
@@ -126,6 +208,10 @@ export async function auditLogQueryHandler(
   const to = parseDateParam(params.get("to"), "to");
   if (to.error) {
     sendApiError(res, 400, "VALIDATION_ERROR", to.error, req);
+    return;
+  }
+  if (from.value && to.value && from.value.getTime() > to.value.getTime()) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "from must be less than or equal to to", req);
     return;
   }
 
@@ -138,7 +224,7 @@ export async function auditLogQueryHandler(
       from: from.value,
       to: to.value,
       limit,
-      cursor: params.get("cursor") ?? undefined,
+      cursor,
       sort: (sortParam as "asc" | "desc" | null) ?? undefined,
     });
 
@@ -175,14 +261,24 @@ export async function auditLogVerifyHandler(
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
   const params = url.searchParams;
 
-  const from = parseDateParam(params.get("from"), "from");
+  const fromValues = params.getAll("from");
+  const toValues = params.getAll("to");
+  if (fromValues.length > 1 || toValues.length > 1) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "from and to must each be supplied only once", req);
+    return;
+  }
+  const from = parseDateParam(fromValues[0] ?? null, "from");
   if (from.error) {
     sendApiError(res, 400, "VALIDATION_ERROR", from.error, req);
     return;
   }
-  const to = parseDateParam(params.get("to"), "to");
+  const to = parseDateParam(toValues[0] ?? null, "to");
   if (to.error) {
     sendApiError(res, 400, "VALIDATION_ERROR", to.error, req);
+    return;
+  }
+  if (from.value && to.value && from.value.getTime() > to.value.getTime()) {
+    sendApiError(res, 400, "VALIDATION_ERROR", "from must be less than or equal to to", req);
     return;
   }
 

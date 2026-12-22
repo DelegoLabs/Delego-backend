@@ -6,6 +6,25 @@ const log = createLogger(
   process.env.LOG_LEVEL ?? "info",
 );
 
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+/** Configuration for surge pricing bypass */
+export interface SurgePricingConfig {
+  /** Threshold ratio (e.g., 2.0 = 2x base fee) above which cached estimates are bypassed */
+  surgeThresholdMultiplier: number;
+  /** Whether surge bypass is enabled (default: true) */
+  enabled: boolean;
+}
+
+const DEFAULT_SURGE_CONFIG: SurgePricingConfig = {
+  surgeThresholdMultiplier: 2.0,
+  enabled: true,
+};
+
+let surgeConfig: SurgePricingConfig = { ...DEFAULT_SURGE_CONFIG };
+
 /**
  * Fee estimate from Horizon /fee_stats API
  * Contains statistics about transaction fees on the Stellar network
@@ -111,14 +130,40 @@ export async function estimateTransactionFeeWithServer(
   horizonServer: Horizon.Server,
   percentile: "p50" | "p95" | "p99" = "p95",
 ): Promise<FeeEstimate> {
-  // Check cache first
+  // Check cache first - apply surge bypass if configured
   if (feeCache && feeCache.expiresAt > Date.now()) {
-    log.debug("Returning cached fee estimate", {
-      percentile,
-      source: feeCache.estimate.source,
-      fee: feeCache.estimate.recommendedFeeStroops,
-    });
-    return feeCache.estimate;
+    const cached = feeCache.estimate;
+
+    // Check if we should bypass cache due to surge pricing
+    if (surgeConfig.enabled && cached.baseFeeStroops > 0) {
+      const currentRecommended = cached.recommendedFeeStroops;
+      const ratio = currentRecommended / cached.baseFeeStroops;
+
+      if (ratio > surgeConfig.surgeThresholdMultiplier) {
+        log.info("Bypassing fee cache due to surge pricing", {
+          percentile,
+          baseFee: cached.baseFeeStroops,
+          recommendedFee: currentRecommended,
+          ratio: ratio.toFixed(2),
+          threshold: surgeConfig.surgeThresholdMultiplier,
+        });
+        // Don't return cached, fall through to fetch fresh
+      } else {
+        log.debug("Returning cached fee estimate", {
+          percentile,
+          source: cached.source,
+          fee: cached.recommendedFeeStroops,
+        });
+        return cached;
+      }
+    } else {
+      log.debug("Returning cached fee estimate", {
+        percentile,
+        source: cached.source,
+        fee: cached.recommendedFeeStroops,
+      });
+      return cached;
+    }
   }
 
   try {
@@ -244,4 +289,32 @@ export function getCachedFeeEstimate(): FeeEstimate | null {
     return feeCache.estimate;
   }
   return null;
+}
+
+/**
+ * Explicitly invalidates the fee cache, forcing a fresh fetch from Horizon.
+ * Useful for administrative purposes or after detecting anomalies.
+ */
+export function invalidateFeeCache(): void {
+  feeCache = null;
+  log.debug("Fee cache explicitly invalidated");
+}
+
+/**
+ * Configures surge pricing bypass behavior.
+ *
+ * @param config - Partial configuration for surge pricing
+ */
+export function setSurgePricingConfig(config: Partial<SurgePricingConfig>): void {
+  surgeConfig = { ...surgeConfig, ...config };
+  log.debug("Surge pricing config updated", surgeConfig);
+}
+
+/**
+ * Gets the current surge pricing configuration.
+ *
+ * @returns Current surge pricing config
+ */
+export function getSurgePricingConfig(): Readonly<SurgePricingConfig> {
+  return { ...surgeConfig };
 }

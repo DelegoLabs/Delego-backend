@@ -34,6 +34,10 @@ A daily scan over shipped orders that classifies each in-transit shipment and al
   materialises it into the buyer's dashboard from that event.
 - **Isolated failures**: a shipment that cannot be classified/flagged is
   collected in the scan result's `errors`; it never aborts the scan.
+- **Durable storage**: with `DATABASE_URL` set, shipments, registrations and
+  flags are kept in the `shipments` table and tracking history is read from
+  `courier_tracking_events`; otherwise an in-memory store is used. Shipments
+  without a hand-off and estimated delivery date are not scanned.
 
 Entry point: `detectShippingExceptions()` in `src/shipping/exceptionDetector.ts`.
 The scheduler runs it once at startup and then every 24h

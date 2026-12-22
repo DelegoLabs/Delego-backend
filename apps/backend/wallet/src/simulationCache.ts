@@ -262,7 +262,9 @@ async function setDeduplication(dedupKey: string, result: any): Promise<void> {
       "EX",
       30 // Short TTL for dedup
     );
-  } catch {}
+  } catch (err) {
+    log.warn("Redis deduplication write failed", { error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 // ---------------------------------------------------------------------------

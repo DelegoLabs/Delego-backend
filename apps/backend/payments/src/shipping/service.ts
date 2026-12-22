@@ -2,12 +2,14 @@
  * Carrier shipment tracking ingestion (Issue #295 scope).
  *
  * Merchants register a tracking number for an order; the shipment is held in
- * an in-memory registry keyed by order id and can be read back by the
+ * the shipment registry (`./shipmentStore.ts`: PostgreSQL in production,
+ * in-memory otherwise) keyed by order id and can be read back by the
  * `/api/v1/merchant/orders/:orderId/shipment` route. Malformed carrier
  * tracking codes are rejected before registration.
  */
 
 import { createLogger } from "@delegolabs/utils";
+import { getShipmentRegistry } from "./shipmentStore.js";
 
 const log = createLogger("payments:shipping:service", process.env.LOG_LEVEL ?? "info");
 
@@ -49,10 +51,6 @@ const TRACKING_NUMBER_PATTERNS: Record<ShippingCarrier, RegExp> = {
   dhl: /^\d{10}$/,
 };
 
-// In-memory registry keyed by order id. A production deployment would persist
-// this alongside the order record and register a carrier webhook.
-const shipments = new Map<string, RegisterShipmentResponse>();
-
 /** Returns whether `trackingNumber` matches the expected shape for `carrier`. */
 function isValidTrackingNumber(carrier: ShippingCarrier, trackingNumber: string): boolean {
   return TRACKING_NUMBER_PATTERNS[carrier].test(trackingNumber);
@@ -86,7 +84,7 @@ export async function registerShipment(dto: RegisterShipmentDTO): Promise<Regist
     status: "registered",
     registeredAt: new Date().toISOString(),
   };
-  shipments.set(orderId, response);
+  await getShipmentRegistry().saveRegistration(response);
 
   log.info("Shipment registered", { orderId, carrier, trackingNumber });
 
@@ -94,6 +92,6 @@ export async function registerShipment(dto: RegisterShipmentDTO): Promise<Regist
 }
 
 /** Read the registration for an order, or `null` when none exists. */
-export function getShipment(orderId: string): RegisterShipmentResponse | null {
-  return shipments.get(orderId) ?? null;
+export async function getShipment(orderId: string): Promise<RegisterShipmentResponse | null> {
+  return getShipmentRegistry().getRegistration(orderId);
 }

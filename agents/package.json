@@ -5,6 +5,19 @@
   "description": "Delego agents service",
   "type": "module",
   "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./llm": {
+      "types": "./dist/src/llm/index.d.ts",
+      "import": "./dist/src/llm/index.js",
+      "default": "./dist/src/llm/index.js"
+    },
+    "./buyer-agent/memory": {
+      "types": "./buyer-agent/memory.d.ts",
+      "import": "./dist/buyer-agent/src/memory/embeddingService.js",
+      "default": "./dist/buyer-agent/src/memory/embeddingService.js"
+    }
+  },
   "scripts": {
     "build": "tsc",
     "dev": "tsx watch src/index.ts",

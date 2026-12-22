@@ -22,12 +22,16 @@ export {
 export type { ShippingAnomalyNotification } from "./notifications.js";
 
 export {
+  InMemoryShipmentRegistry,
   InMemoryShipmentStore,
+  PostgresShipmentStore,
+  enablePostgresShipmentStore,
+  getShipmentRegistry,
   getShipmentStore,
   resetShipmentStore,
   setShipmentStore,
 } from "./shipmentStore.js";
-export type { ShipmentAnomalyFlag, ShipmentStore } from "./shipmentStore.js";
+export type { ShipmentAnomalyFlag, ShipmentRegistry, ShipmentStore } from "./shipmentStore.js";
 
 export {
   addBusinessDays,

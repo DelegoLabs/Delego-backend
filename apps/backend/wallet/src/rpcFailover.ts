@@ -21,6 +21,12 @@ export interface RpcNodeHealth {
   latencyMs: number;
   latestLedger: number;
   failureCount: number;
+  state?: "healthy" | "open" | "half-open";
+  lastFailureAtMs?: number;
+  cooldownUntilMs?: number;
+  probeInProgress?: boolean;
+  lastSuccessAtMs?: number;
+  probeGeneration?: number;
 }
 
 export interface RpcNodePoolOptions {
@@ -38,6 +44,12 @@ export interface RpcNodePoolOptions {
   onFailover?: (event: FailoverEvent) => void;
   /** Called when every node reports degraded performance. */
   onAllDegraded?: (nodes: RpcNodeHealth[]) => void;
+  /** Cooldown before a failed node may be probed. Default 30_000 ms. */
+  cooldownMs?: number;
+  /** Maximum cooldown for repeated failures. Default 5* cooldownMs. */
+  maxCooldownMs?: number;
+  /** Injectable clock for deterministic cooldown calculations. */
+  now?: () => number;
 }
 
 export interface FailoverEvent {
@@ -74,6 +86,9 @@ export class RpcNodePool {
   private readonly fetchImpl: typeof fetch;
   private readonly onFailover?: (event: FailoverEvent) => void;
   private readonly onAllDegraded?: (nodes: RpcNodeHealth[]) => void;
+  private readonly cooldownMs: number;
+  private readonly maxCooldownMs: number;
+  private readonly now: () => number;
 
   private roundRobinIndex = 0;
   private activeUrl: string | null = null;
@@ -89,6 +104,9 @@ export class RpcNodePool {
       fetchImpl = fetch,
       onFailover,
       onAllDegraded,
+      cooldownMs = 30_000,
+      maxCooldownMs = 300_000,
+      now = Date.now,
     } = options;
 
     this.failureThreshold = failureThreshold;
@@ -97,6 +115,13 @@ export class RpcNodePool {
     this.fetchImpl = fetchImpl;
     this.onFailover = onFailover;
     this.onAllDegraded = onAllDegraded;
+    this.cooldownMs =
+      Number.isInteger(cooldownMs) && cooldownMs > 0 ? cooldownMs : 30_000;
+    this.maxCooldownMs =
+      Number.isInteger(maxCooldownMs) && maxCooldownMs >= this.cooldownMs
+        ? maxCooldownMs
+        : this.cooldownMs * 10;
+    this.now = now;
 
     for (const url of urls) {
       this.nodes.set(url, {
@@ -105,6 +130,9 @@ export class RpcNodePool {
         latencyMs: Number.POSITIVE_INFINITY,
         latestLedger: 0,
         failureCount: 0,
+        state: "healthy",
+        probeInProgress: false,
+        probeGeneration: 0,
       });
     }
   }
@@ -134,13 +162,15 @@ export class RpcNodePool {
   }
 
   getHealthyNodes(): RpcNodeHealth[] {
-    return this.getAllNodes().filter((node) => node.isHealthy);
+    return this.getAllNodes().filter(
+      (node) => node.isHealthy && (node.state ?? "healthy") === "healthy"
+    );
   }
 
   /** The node new traffic should use right now. */
   getActiveNode(): RpcNodeHealth | undefined {
     const healthy = this.getHealthyNodes();
-    const chosen = chooseBestHealthyNode(healthy) ?? chooseLeastBadNode(this.getAllNodes());
+    const chosen = chooseBestHealthyNode(healthy);
     if (chosen && chosen.url !== this.activeUrl) {
       this.emitFailover(this.activeUrl, chosen.url, "active node changed");
       this.activeUrl = chosen.url;
@@ -157,9 +187,7 @@ export class RpcNodePool {
    */
   getNextNode(): RpcNodeHealth | undefined {
     const healthy = this.getHealthyNodes();
-    if (healthy.length === 0) {
-      return chooseLeastBadNode(this.getAllNodes());
-    }
+    if (healthy.length === 0) return undefined;
 
     const weights = healthy.map((node) => ({
       node,
@@ -181,27 +209,68 @@ export class RpcNodePool {
   recordSuccess(url: string, latencyMs: number, latestLedger = 0): void {
     const node = this.nodes.get(url);
     if (!node) {
-      this.nodes.set(url, { url, isHealthy: true, latencyMs, latestLedger, failureCount: 0 });
+      this.nodes.set(url, {
+        url,
+        isHealthy: true,
+        latencyMs,
+        latestLedger,
+        failureCount: 0,
+        state: "healthy",
+        probeInProgress: false,
+        probeGeneration: 0,
+        lastSuccessAtMs: this.now(),
+      });
       return;
     }
     node.isHealthy = true;
     node.latencyMs = latencyMs;
     node.latestLedger = latestLedger;
     node.failureCount = 0;
+    node.state = "healthy";
+    node.cooldownUntilMs = 0;
+    node.probeInProgress = false;
+    node.lastSuccessAtMs = this.now();
     this.degradedAlerted = false;
   }
 
   recordFailure(url: string, latencyMs = this.timeoutMs): void {
     const node = this.nodes.get(url);
     if (!node) {
-      this.nodes.set(url, { url, isHealthy: false, latencyMs, latestLedger: 0, failureCount: 1 });
+      const failureCount = 1;
+      const now = this.now();
+      this.nodes.set(url, {
+        url,
+        isHealthy: failureCount < this.failureThreshold,
+        latencyMs,
+        latestLedger: 0,
+        failureCount,
+        state: failureCount < this.failureThreshold ? "healthy" : "open",
+        lastFailureAtMs: now,
+        cooldownUntilMs: failureCount >= this.failureThreshold ? now + this.cooldownMs : 0,
+        probeInProgress: false,
+        probeGeneration: 0,
+      });
       this.checkAllDegraded();
       return;
     }
 
     node.latencyMs = latencyMs;
     node.failureCount += 1;
-    node.isHealthy = node.failureCount < this.failureThreshold;
+    node.lastFailureAtMs = this.now();
+    if (node.failureCount >= this.failureThreshold) {
+      node.isHealthy = false;
+      node.state = "open";
+      node.probeInProgress = false;
+      const repeatedFailures = Math.max(0, node.failureCount - this.failureThreshold);
+      const backoff = Math.min(
+        this.maxCooldownMs,
+        this.cooldownMs * (2 ** Math.min(repeatedFailures, 20))
+      );
+      node.cooldownUntilMs = node.lastFailureAtMs + backoff;
+    } else {
+      node.isHealthy = true;
+      node.state = "healthy";
+    }
     this.checkAllDegraded();
   }
 
@@ -213,19 +282,65 @@ export class RpcNodePool {
 
   /** Ping a single node's `/health` and verify its latest ledger sequence. */
   async pingNode(url: string): Promise<RpcNodeHealth | undefined> {
-    const started = Date.now();
+    const node = this.nodes.get(url);
+    if (!node) return undefined;
+
+    const now = this.now();
+    const state = node.state ?? (node.isHealthy ? "healthy" : "open");
+    if (state === "open") {
+      if ((node.cooldownUntilMs ?? now) > now) return node;
+      if (node.probeInProgress) return node;
+      node.state = "half-open";
+      node.probeInProgress = true;
+      node.probeGeneration = (node.probeGeneration ?? 0) + 1;
+    } else if (state === "half-open") {
+      return node;
+    }
+
+    const probeGeneration = node.probeGeneration ?? 0;
+    const started = this.now();
     try {
       const { ledger } = await this.probe(url);
-      const latencyMs = Date.now() - started;
+      const latencyMs = this.now() - started;
       if (ledger <= 0) {
-        this.recordFailure(url, latencyMs);
+        if ((node.state === "half-open") && (node.probeGeneration ?? 0) === probeGeneration) {
+          this.recordProbeFailure(node, latencyMs);
+        } else if (state !== "open") {
+          this.recordFailure(url, latencyMs);
+        }
       } else {
+        if (
+          state === "open" &&
+          (node.state !== "half-open" || (node.probeGeneration ?? 0) !== probeGeneration)
+        ) {
+          return node;
+        }
         this.recordSuccess(url, latencyMs, ledger);
       }
     } catch {
-      this.recordFailure(url, Date.now() - started);
+      if (node.state === "half-open" && (node.probeGeneration ?? 0) === probeGeneration) {
+        this.recordProbeFailure(node, this.now() - started);
+      } else if (state !== "open") {
+        this.recordFailure(url, this.now() - started);
+      }
     }
     return this.nodes.get(url);
+  }
+
+  private recordProbeFailure(node: RpcNodeHealth, latencyMs: number): void {
+    node.latencyMs = latencyMs;
+    node.failureCount += 1;
+    node.lastFailureAtMs = this.now();
+    node.isHealthy = false;
+    node.state = "open";
+    node.probeInProgress = false;
+    const repeatedFailures = Math.max(0, node.failureCount - this.failureThreshold);
+    const backoff = Math.min(
+      this.maxCooldownMs,
+      this.cooldownMs * (2 ** Math.min(repeatedFailures, 20))
+    );
+    node.cooldownUntilMs = node.lastFailureAtMs + backoff;
+    this.checkAllDegraded();
   }
 
   private async probe(url: string): Promise<{ ledger: number }> {
@@ -295,6 +410,8 @@ export function readRpcPoolConfig(): RpcNodePoolOptions {
     pingIntervalMs: Number(process.env.SOROBAN_RPC_PING_INTERVAL_MS) || 15_000,
     timeoutMs: Number(process.env.SOROBAN_RPC_TIMEOUT_MS) || 3_000,
     failureThreshold: Number(process.env.SOROBAN_RPC_FAILURE_THRESHOLD) || 1,
+    cooldownMs: Number(process.env.SOROBAN_RPC_COOLDOWN_MS) || 30_000,
+    maxCooldownMs: Number(process.env.SOROBAN_RPC_MAX_COOLDOWN_MS) || 300_000,
   };
 }
 
@@ -304,10 +421,3 @@ export function latencyToWeight(latencyMs: number): number {
   return Math.max(1, Math.round(1000 / latencyMs));
 }
 
-function chooseLeastBadNode(nodes: RpcNodeHealth[]): RpcNodeHealth | undefined {
-  if (nodes.length === 0) return undefined;
-  return [...nodes].sort((a, b) => {
-    if (a.failureCount !== b.failureCount) return a.failureCount - b.failureCount;
-    return a.latencyMs - b.latencyMs;
-  })[0];
-}

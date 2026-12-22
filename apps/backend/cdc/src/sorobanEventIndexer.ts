@@ -10,6 +10,7 @@
 
 import { rpc, xdr, scValToNative } from "@stellar/stellar-sdk";
 import type { Pool } from "pg";
+import { getDefaultLedgerLagGauge, type LedgerLagGauge, type LedgerLagSample } from "./metrics.js";
 
 export interface SorobanEventFilter {
   startLedger: number;
@@ -38,15 +39,50 @@ export class SorobanEventIndexer {
   private rpcServer: rpc.Server;
   private dbPool?: Pool;
   private currentLedger = 0;
+  private lagGauge: LedgerLagGauge;
 
   constructor(options: {
     rpcUrl: string;
     dbPool?: Pool;
     startLedger?: number;
+    /** Ledger lag gauge; defaults to the process-wide gauge in metrics.ts. */
+    lagGauge?: LedgerLagGauge;
   }) {
     this.rpcServer = new rpc.Server(options.rpcUrl);
     this.dbPool = options.dbPool;
     this.currentLedger = options.startLedger || 0;
+    this.lagGauge = options.lagGauge ?? getDefaultLedgerLagGauge();
+  }
+
+  /**
+   * Latest ledger sequence on the network. Uses the value already returned by
+   * getEvents when available to avoid an extra RPC round-trip.
+   */
+  private async fetchLatestNetworkLedger(hint?: unknown): Promise<number | null> {
+    if (typeof hint === "number" && Number.isFinite(hint) && hint > 0) return hint;
+    try {
+      const latest = await this.rpcServer.getLatestLedger();
+      return typeof latest?.sequence === "number" ? latest.sequence : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Computes lag between the latest Stellar ledger and the last indexed
+   * checkpoint for `contractId`, updates the gauge, and warns when the lag
+   * exceeds the configured threshold. Returns null if the network ledger
+   * cannot be determined (lag is never guessed).
+   */
+  async checkLedgerLag(
+    contractId: string,
+    checkpointLedger?: number,
+    latestLedgerHint?: number,
+  ): Promise<LedgerLagSample | null> {
+    const latest = await this.fetchLatestNetworkLedger(latestLedgerHint);
+    if (latest === null) return null;
+    const checkpoint = checkpointLedger ?? (await this.getCheckpoint(contractId));
+    return this.lagGauge.observe(contractId, latest, checkpoint);
   }
 
   /**
@@ -134,8 +170,11 @@ export class SorobanEventIndexer {
   /**
    * Polls a batch of events starting from startLedger
    */
-  async pollEvents(filter: SorobanEventFilter): Promise<{ events: ParsedEscrowEvent[]; latestLedger: number }> {
-    const start = filter.startLedger || (await this.getCheckpoint(filter.contractIds[0] || "default"));
+  async pollEvents(
+    filter: SorobanEventFilter,
+  ): Promise<{ events: ParsedEscrowEvent[]; latestLedger: number; ledgerLag: LedgerLagSample | null }> {
+    const contractId = filter.contractIds[0] || "default";
+    const start = filter.startLedger || (await this.getCheckpoint(contractId));
     const response = await this.rpcServer.getEvents({
       startLedger: start,
       filters: filter.contractIds.map((id) => ({
@@ -157,6 +196,18 @@ export class SorobanEventIndexer {
       await this.saveCheckpoint(filter.contractIds[0], maxLedger);
     }
 
-    return { events: parsedEvents, latestLedger: maxLedger };
+    // Lag is observability only: never let it fail the poll.
+    let ledgerLag: LedgerLagSample | null = null;
+    try {
+      ledgerLag = await this.checkLedgerLag(
+        contractId,
+        maxLedger,
+        (response as { latestLedger?: number }).latestLedger,
+      );
+    } catch {
+      ledgerLag = null;
+    }
+
+    return { events: parsedEvents, latestLedger: maxLedger, ledgerLag };
   }
 }

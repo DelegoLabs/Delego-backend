@@ -12,10 +12,7 @@ import type {
   NormalizedDeliveryStatus,
 } from "@delegolabs/types";
 import { generateId } from "../id.js";
-import { createLogger } from "../logger.js";
 import { RedisStreamManager } from "../redis/streams.js";
-
-const logger = createLogger("carrier-webhook-normalizer");
 
 export const CARRIER_DELIVERY_STREAM = "stream:carrier:delivery_events";
 
@@ -381,51 +378,32 @@ export class CarrierWebhookNormalizer {
   }
 
   /**
-   * Ingests a raw webhook, normalizes it into a DeliveryStateEvent,
-   * and publishes it to the Redis stream for oracle release trigger processing.
+   * Normalizes a carrier webhook payload and publishes the resulting event to
+   * the delivery stream. Without a stream manager the event is only returned.
+   * Rejects if the payload cannot be normalized or publishing fails.
    */
   async ingestAndPublish(
     carrier: CanonicalCarrier,
     rawPayload: Record<string, unknown>,
     metadata?: Record<string, unknown>
   ): Promise<DeliveryStateEvent> {
-    const normalized = this.normalize(carrier, rawPayload);
-
     const event: DeliveryStateEvent = {
-      ...normalized,
+      ...this.normalize(carrier, rawPayload),
       eventId: generateId("delv_"),
       timestamp: new Date().toISOString(),
-      metadata,
+      ...(metadata ? { metadata } : {}),
     };
 
     if (this.streamManager) {
-      try {
-        await this.streamManager.publish(
-          `delivery.${event.carrier}.${event.normalizedStatus}`,
-          event,
-          {
-            carrier: event.carrier,
-            trackingNumber: event.trackingNumber,
-            status: event.normalizedStatus,
-          }
-        );
-        logger.info("Published carrier delivery event to Redis stream", {
-          eventId: event.eventId,
+      await this.streamManager.publish(
+        `delivery.${event.carrier}.${event.normalizedStatus}`,
+        event,
+        {
           carrier: event.carrier,
           trackingNumber: event.trackingNumber,
-          normalizedStatus: event.normalizedStatus,
-        });
-      } catch (err: any) {
-        logger.error("Failed to publish carrier delivery event to Redis stream", {
-          eventId: event.eventId,
-          error: err.message,
-        });
-        throw err;
-      }
-    } else {
-      logger.debug("No Redis stream manager configured, returning event without publishing", {
-        eventId: event.eventId,
-      });
+          status: event.normalizedStatus,
+        }
+      );
     }
 
     return event;

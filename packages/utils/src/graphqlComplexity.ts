@@ -16,10 +16,15 @@
 
 /** A minimal, server-agnostic representation of one selected field in a
  * query, deep enough to compute depth and per-field cost. */
+import type { DocumentNode, SelectionSetNode } from "graphql";
+import { Kind, parse } from "graphql";
+
 export interface QueryNode {
   fieldName: string;
   args: Record<string, unknown>;
   children: QueryNode[];
+  /** Optional observed alias count supplied by an AST adapter. */
+  aliasCount?: number;
 }
 
 export type FieldCostEstimator = (args: Record<string, unknown>) => number;
@@ -27,6 +32,8 @@ export type FieldCostEstimator = (args: Record<string, unknown>) => number;
 export interface QueryComplexityConfig {
   maxDepth: number;
   maxComplexity: number;
+  /** Maximum field aliases across operations and reachable fragments. Default: 100. */
+  maxAliases?: number;
   /** Per-field-name cost estimators. A field with no estimator here costs
    * `defaultFieldCost`. */
   estimators: Record<string, FieldCostEstimator>;
@@ -38,6 +45,44 @@ export interface QueryComplexityConfig {
 }
 
 export const DEFAULT_FIELD_COST = 1;
+export const DEFAULT_MAX_ALIASES = 100;
+
+/** Count actual GraphQL field aliases in an AST or source string. */
+export function countGraphQLAliases(document: DocumentNode | string): number {
+  const ast = typeof document === "string" ? parse(document) : document;
+  const fragmentMap = new Map(
+    ast.definitions
+      .filter((definition) => definition.kind === Kind.FRAGMENT_DEFINITION)
+      .map((definition) => [definition.name.value, definition]),
+  );
+  const visitedFragments = new Set<string>();
+  let count = 0;
+
+  const countSelectionSet = (selectionSet: SelectionSetNode): void => {
+    for (const selection of selectionSet.selections) {
+      if (selection.kind === Kind.FIELD) {
+        if (selection.alias) count += 1;
+        if (selection.selectionSet) countSelectionSet(selection.selectionSet);
+      } else if (selection.kind === Kind.INLINE_FRAGMENT) {
+        if (selection.selectionSet) countSelectionSet(selection.selectionSet);
+      } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
+        const name = selection.name.value;
+        if (!visitedFragments.has(name)) {
+          visitedFragments.add(name);
+          const fragment = fragmentMap.get(name);
+          if (fragment?.selectionSet) countSelectionSet(fragment.selectionSet);
+        }
+      }
+    }
+  };
+
+  for (const definition of ast.definitions) {
+    if (definition.kind === Kind.OPERATION_DEFINITION) {
+      countSelectionSet(definition.selectionSet);
+    }
+  }
+  return count;
+}
 
 /** Compute the maximum nesting depth of a query tree. A leaf field has
  * depth 1. */
@@ -70,7 +115,8 @@ export interface QueryComplexityResult {
   allowed: boolean;
   depth: number;
   cost: number;
-  reason?: "max_depth_exceeded" | "max_complexity_exceeded";
+  aliasCount?: number;
+  reason?: "max_depth_exceeded" | "max_complexity_exceeded" | "max_aliases_exceeded";
 }
 
 /**
@@ -80,15 +126,41 @@ export interface QueryComplexityResult {
  * can also produce a misleadingly small cost sum if leaf fields are cheap).
  */
 export function checkQueryComplexity(
-  node: QueryNode,
+  node: QueryNode | DocumentNode | string,
   config: QueryComplexityConfig,
 ): QueryComplexityResult {
-  const depth = computeQueryDepth(node);
+  const maxAliases = config.maxAliases ?? DEFAULT_MAX_ALIASES;
+  if (!Number.isInteger(maxAliases) || maxAliases <= 0) {
+    throw new TypeError("maxAliases must be a positive integer");
+  }
+
+  const isDocument =
+    typeof node === "string" ||
+    (typeof node === "object" && "kind" in node && node.kind === Kind.DOCUMENT);
+  const aliasCount = isDocument
+    ? countGraphQLAliases(typeof node === "string" ? parse(node) : node as DocumentNode)
+    : (node as QueryNode).aliasCount ?? 0;
+  if (aliasCount > maxAliases) {
+    return {
+      allowed: false,
+      depth: isDocument ? 0 : computeQueryDepth(node as QueryNode),
+      cost: 0,
+      aliasCount,
+      reason: "max_aliases_exceeded",
+    };
+  }
+
+  if (isDocument) {
+    return { allowed: true, depth: 0, cost: 0, aliasCount };
+  }
+
+  const queryNode = node as QueryNode;
+  const depth = computeQueryDepth(queryNode);
   if (depth > config.maxDepth) {
     return { allowed: false, depth, cost: 0, reason: "max_depth_exceeded" };
   }
 
-  const cost = computeQueryCost(node, config.estimators, config.defaultFieldCost);
+  const cost = computeQueryCost(queryNode, config.estimators, config.defaultFieldCost);
   config.onCost?.(cost);
 
   if (cost > config.maxComplexity) {

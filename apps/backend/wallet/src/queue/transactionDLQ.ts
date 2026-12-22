@@ -556,7 +556,9 @@ export async function recordAlert(
   try {
     await r.rpush(DLQ_ALERTS_KEY, JSON.stringify(alert));
     await r.ltrim(DLQ_ALERTS_KEY, -100, -1);
-  } catch {}
+  } catch (err) {
+    log.warn("Failed to persist DLQ alert to Redis", { error: err instanceof Error ? err.message : String(err) });
+  }
 
   log.warn("DLQ alert", { type: alert.type, message: alert.message });
 }

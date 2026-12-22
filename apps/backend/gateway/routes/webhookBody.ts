@@ -18,9 +18,31 @@ export function getCapturedBody(req: IncomingMessage): Buffer | undefined {
   return captured.get(req);
 }
 
+const noop = (): void => {};
+
+/**
+ * Stops reading immediately, sends 413 with `Connection: close`, and destroys
+ * the request stream once the response is flushed (destroying first would tear
+ * down the shared socket before the 413 reaches the client).
+ */
 function tooLarge(req: IncomingMessage, res: ServerResponse): void {
-  if (res.headersSent) return;
-  res.once("finish", () => req.destroy());
+  // Late socket errors (ECONNRESET after destroy) must not become uncaught.
+  if (req.listenerCount("error") === 0) req.on("error", noop);
+  req.pause();
+
+  let destroyed = false;
+  const destroy = (): void => {
+    if (destroyed) return;
+    destroyed = true;
+    req.destroy();
+  };
+
+  if (res.headersSent || res.writableEnded) {
+    destroy();
+    return;
+  }
+  res.once("finish", destroy);
+  res.once("close", destroy);
   res.writeHead(413, { "Content-Type": "application/json", Connection: "close" });
   res.end(
     JSON.stringify({
@@ -50,30 +72,47 @@ export function courierWebhookBodyCapture(
       return;
     }
 
-    const chunks: Buffer[] = [];
+    let chunks: Buffer[] = [];
     let size = 0;
     let done = false;
 
-    req.on("data", (chunk: Buffer | string) => {
+    const cleanup = (): void => {
+      done = true;
+      req.removeListener("data", onData);
+      req.removeListener("end", onEnd);
+      req.removeListener("error", onError);
+      req.removeListener("close", onClose);
+    };
+
+    function onData(chunk: Buffer | string): void {
       if (done) return;
-      const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      size += buffer.length;
-      if (size > limitBytes) {
-        done = true;
+      // Count encoded bytes, not characters: a string chunk (setEncoding) of
+      // multi-byte UTF-8 is longer on the wire than its .length.
+      const buffer = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      if (size + buffer.length > limitBytes) {
+        cleanup();
+        chunks = [];
         tooLarge(req, res);
         return;
       }
+      size += buffer.length;
       chunks.push(buffer);
-    });
-    req.on("end", () => {
+    }
+
+    function onEnd(): void {
       if (done) return;
-      done = true;
-      captured.set(req, Buffer.concat(chunks));
+      const body = Buffer.concat(chunks, size);
+      cleanup();
+      chunks = [];
+      captured.set(req, body);
       next();
-    });
-    req.on("error", () => {
+    }
+
+    function onError(): void {
       if (done) return;
-      done = true;
+      cleanup();
+      chunks = [];
+      req.on("error", noop);
       if (res.headersSent || res.writableEnded) return;
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(
@@ -82,7 +121,19 @@ export function courierWebhookBodyCapture(
           error: { code: "INVALID_PAYLOAD", message: "Could not read request body" },
         }),
       );
-    });
+    }
+
+    // Client went away before 'end': drop buffers and listeners, nothing to answer.
+    function onClose(): void {
+      if (done) return;
+      cleanup();
+      chunks = [];
+    }
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("close", onClose);
   };
 }
 // END-OF-FILE-MARKER

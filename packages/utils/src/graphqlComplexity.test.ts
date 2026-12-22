@@ -1,10 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
+import { parse } from "graphql";
 import {
   computeQueryDepth,
   computeQueryCost,
   checkQueryComplexity,
   paginatedFieldCost,
   DEFAULT_FIELD_COST,
+  DEFAULT_MAX_ALIASES,
+  countGraphQLAliases,
   type QueryNode,
 } from "./graphqlComplexity.js";
 
@@ -137,5 +140,81 @@ describe("paginatedFieldCost", () => {
   it("supports a custom argument name", () => {
     const estimator = paginatedFieldCost("limit", 3);
     expect(estimator({ limit: 5 })).toBe(15);
+  });
+});
+
+describe("GraphQL alias limits", () => {
+  it("counts no aliases, one alias, nested aliases, and inline fragments", () => {
+    expect(countGraphQLAliases(parse("{ user { name } }"))).toBe(0);
+    expect(countGraphQLAliases(parse("{ user: person { name } }"))).toBe(1);
+    expect(countGraphQLAliases(parse("{ root { user: person { profile: profile } } }"))).toBe(2);
+    expect(countGraphQLAliases(parse("{ ... on User { name: displayName } }"))).toBe(1);
+  });
+
+  it("counts named fragments once even when referenced repeatedly", () => {
+    const document = parse(`
+      query Repeated {
+        first: node { ...UserFields }
+        second: node { ...UserFields }
+      }
+      fragment UserFields on Node { name: displayName }
+    `);
+    expect(countGraphQLAliases(document)).toBe(3);
+  });
+
+  it("counts aliases across multiple operations", () => {
+    expect(countGraphQLAliases(parse(`
+      query One { one: node }
+      query Two { two: node }
+    `))).toBe(2);
+  });
+
+  it("allows exactly the custom maximum and rejects beyond it", () => {
+    const exact = { ...leaf("user"), aliasCount: 3 };
+    expect(checkQueryComplexity(exact, {
+      maxDepth: 5,
+      maxComplexity: 100,
+      maxAliases: 3,
+      estimators: {},
+      defaultFieldCost: 1,
+    }).allowed).toBe(true);
+
+    const exceeded = { ...leaf("user"), aliasCount: 4 };
+    const result = checkQueryComplexity(exceeded, {
+      maxDepth: 5,
+      maxComplexity: 100,
+      maxAliases: 3,
+      estimators: {},
+      defaultFieldCost: 1,
+    });
+    expect(result.allowed).toBe(false);
+    expect(result.reason).toBe("max_aliases_exceeded");
+    expect(result.aliasCount).toBe(4);
+  });
+
+  it("uses the documented default and rejects invalid configuration", () => {
+    expect(DEFAULT_MAX_ALIASES).toBe(100);
+    expect(() => checkQueryComplexity(leaf("user"), {
+      maxDepth: 5,
+      maxComplexity: 100,
+      maxAliases: 0,
+      estimators: {},
+      defaultFieldCost: 1,
+    })).toThrow("maxAliases must be a positive integer");
+  });
+
+  it("rejects aliases through parsed GraphQL documents", () => {
+    const result = checkQueryComplexity(
+      parse("{ first: node second: node third: node }"),
+      {
+        maxDepth: 10,
+        maxComplexity: 100,
+        maxAliases: 2,
+        estimators: {},
+        defaultFieldCost: 1,
+      },
+    );
+    expect(result.reason).toBe("max_aliases_exceeded");
+    expect(result.aliasCount).toBe(3);
   });
 });

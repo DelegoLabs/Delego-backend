@@ -6,14 +6,19 @@
 import { sentryConfig } from "./instrument.js";
 import { createLogger, initTelemetry, startHttpServer, corsMiddleware, securityHeadersMiddleware, ServiceMetricsRegistry } from "@delegolabs/utils";
 import { registerRoutes } from "../routes/index.js";
-import { bodyLimitMiddleware } from "../routes/api-v1.js";
+import { bodyLimitMiddleware, getBodyLimitConfig, parseJsonLimit } from "../routes/api-v1.js";
 import { courierWebhookBodyCapture } from "../routes/webhookBody.js";
 import { rateLimitMiddleware } from "../middleware/rateLimit.js";
-import { idempotencyMiddleware } from "../middleware/idempotency.js";
+import {
+  DEFAULT_MAX_FINGERPRINT_BODY_BYTES,
+  idempotencyBodyCapture,
+  idempotencyMiddleware,
+} from "../middleware/idempotency.js";
 import { requestIdMiddleware } from "../middleware/requestId.js";
 import { compressionMiddleware } from "../middleware/compression.js";
 import { openApiValidationMiddleware } from "../middleware/openApiValidation.js";
 import { requestResponseLoggingMiddleware } from "./logging/middleware.js";
+import { startLogPruning } from "./logging/logStore.js";
 import { raspMiddleware } from "../middleware/rasp.js";
 import { versionNegotiationMiddleware } from "./middleware/versioning.js";
 import { metricsMiddleware } from "./metrics.js";
@@ -68,6 +73,7 @@ const metricsRegistry = new ServiceMetricsRegistry();
 initializeDbMetrics(metricsRegistry);
 
 startMetricsSampling();
+startLogPruning();
 
 // Bulk CSV catalog imports run in-process; disable on API-only replicas with
 // ENABLE_CATALOG_IMPORT_WORKER=false and run a dedicated worker deployment.
@@ -95,6 +101,14 @@ const server = startHttpServer({
     // Version negotiation must run before auth and rate-limiting so that
     // sunset versions get 410 Gone before any further processing.
     versionNegotiationMiddleware(),
+    // Hashes bodies sent with an Idempotency-Key and leaves them readable. Must run
+    // before any middleware drains the stream (Issue #834).
+    idempotencyBodyCapture({
+      maxBodyBytes: Math.max(
+        DEFAULT_MAX_FINGERPRINT_BODY_BYTES,
+        parseJsonLimit(getBodyLimitConfig().jsonLimit),
+      ),
+    }),
     // Buffers courier webhook bodies before any middleware drains the stream (Issue #577).
     courierWebhookBodyCapture(),
     bodyLimitMiddleware(),

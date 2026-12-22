@@ -7,47 +7,17 @@
  * POST /api/v1/agent/memories        — upsert a memory and store its embedding
  * GET  /api/v1/agent/memories/search — semantic nearest-neighbour retrieval
  */
-import { createLogger } from "@delegolabs/utils";
+import { createLogger, openAIEmbed } from "@delegolabs/utils";
 import { UserMemoryStore, type EmbedText } from "./store.js";
 import type { Pool } from "pg";
 
+export {
+  EMBEDDING_DIMENSIONS,
+  openAIEmbed,
+  type OpenAIEmbedOptions,
+} from "@delegolabs/utils";
+
 const log = createLogger("buyer-agent:embedding", process.env.LOG_LEVEL ?? "info");
-
-// ── OpenAI embedding client ──────────────────────────────────────────────────
-
-/**
- * Calls the OpenAI embeddings endpoint and returns a 1536-dim vector.
- * Throws when OPENAI_API_KEY is absent or the request fails.
- */
-export async function openAIEmbed(text: string): Promise<number[]> {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error("OPENAI_API_KEY is not configured");
-
-  const response = await fetch("https://api.openai.com/v1/embeddings", {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ model: "text-embedding-3-small", input: text }),
-  });
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`OpenAI embeddings error ${response.status}: ${body}`);
-  }
-
-  const json = (await response.json()) as {
-    data: Array<{ embedding: number[] }>;
-  };
-
-  const embedding = json.data[0]?.embedding;
-  if (!Array.isArray(embedding) || embedding.length !== 1536) {
-    throw new Error("Unexpected embedding shape from OpenAI");
-  }
-
-  return embedding;
-}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 

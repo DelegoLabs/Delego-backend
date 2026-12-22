@@ -170,6 +170,61 @@ describe("auditLogQueryHandler", () => {
     expect(res.statusCode).toBe(400);
   });
 
+  it("uses default limit and accepts limit bounds", async () => {
+    mockAdmin();
+    for (const query of ["", "?limit=1", "?limit=100"]) {
+      const res = makeRes();
+      await auditLogQueryHandler(makeReq(`/api/v1/admin/audit-log${query}`), res as any);
+      expect(res.statusCode).toBe(200);
+    }
+    expect(queryAuditLog).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ limit: 100 })
+    );
+
+    const defaultRes = makeRes();
+    await auditLogQueryHandler(makeReq("/api/v1/admin/audit-log"), defaultRes as any);
+    expect(queryAuditLog).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ limit: 20 })
+    );
+  });
+
+  it("rejects malformed pagination values and cursor/offset conflicts", async () => {
+    mockAdmin();
+    for (const query of [
+      "?limit=0",
+      "?limit=-1",
+      "?limit=1.5",
+      "?limit=Infinity",
+      "?limit=101",
+      "?limit=",
+      "?cursor=bad!",
+      "?offset=0",
+      "?cursor=valid_cursor&offset=0",
+    ]) {
+      const res = makeRes();
+      await auditLogQueryHandler(makeReq(`/api/v1/admin/audit-log${query}`), res as any);
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
+  it("rejects repeated filters and malformed or inverted dates", async () => {
+    mockAdmin();
+    for (const query of [
+      "?operation=UPDATE&operation=DELETE",
+      "?limit=5&limit=10",
+      "?from=2026-02-30T00:00:00Z",
+      "?from=2026-02-01T00:00:00Z&to=2026-01-01T00:00:00Z",
+      "?from=2026-01-01&to=2026-02-01",
+      "?from=2026-01-01T00:00:00Z&from=2026-01-02T00:00:00Z",
+    ]) {
+      const res = makeRes();
+      await auditLogQueryHandler(makeReq(`/api/v1/admin/audit-log${query}`), res as any);
+      expect(res.statusCode).toBe(query.includes("2026-01-01&to") ? 200 : 400);
+    }
+  });
+
   it("rejects a malformed 'from' timestamp", async () => {
     mockAdmin();
     const res = makeRes();

@@ -52,9 +52,9 @@ export class MLScorer {
       ],
       thresholds: {
         low: 30,
-        medium: 50,
-        high: 70,
-        critical: 90,
+        medium: 30,
+        high: 50,
+        critical: 70,
       },
       weights: {
         amount: 0.15,
@@ -166,15 +166,9 @@ export class MLScorer {
    * Get risk level from score
    */
   getRiskLevel(score: number): "low" | "medium" | "high" | "critical" {
-    if (!this.model) {
-      return score < 30 ? "low" : score < 50 ? "medium" : score < 70 ? "high" : "critical";
-    }
-
-    const thresholds = this.model.thresholds || { low: 30, medium: 50, high: 70, critical: 90 };
-
-    if (score >= thresholds.critical) return "critical";
-    if (score >= thresholds.high) return "high";
-    if (score >= thresholds.medium) return "medium";
+    if (score >= 70) return "critical";
+    if (score >= 50) return "high";
+    if (score >= 30) return "medium";
     return "low";
   }
 
@@ -205,7 +199,7 @@ export class MLScorer {
    * Get model thresholds
    */
   getThresholds(): { low: number; medium: number; high: number; critical: number } {
-    return this.model?.thresholds || { low: 30, medium: 50, high: 70, critical: 90 };
+    return this.model?.thresholds || { low: 30, medium: 30, high: 50, critical: 70 };
   }
 
   /**
