@@ -1,128 +1,146 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 
-// Mock the logger before any imports
-vi.mock("@delegolabs/utils", () => ({
-    createLogger: () => ({
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+    query: vi.fn(),
+    tracedFetch: vi.fn(),
+    logger: {
         info: vi.fn(),
         warn: vi.fn(),
         error: vi.fn(),
-    }),
+    },
 }));
 
-// Mock pg module
+vi.mock("@delegolabs/utils", () => ({
+    createLogger: () => mocks.logger,
+    tracedFetch: mocks.tracedFetch,
+}));
+
 vi.mock("pg", () => ({
     Pool: vi.fn(() => ({
-        query: vi.fn(),
+        query: mocks.query,
     })),
 }));
 
+import { reconcileSettlements } from "./settlementReconciler";
+
 describe("settlementReconciler", () => {
     beforeEach(() => {
-        // Clear all mocks before each test
         vi.clearAllMocks();
+
+        mocks.tracedFetch.mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                data: { status: "funded" },
+            }),
+        });
     });
 
-    afterEach(() => {
-        vi.clearAllMocks();
+    it("should handle exact matching settlement statuses", async () => {
+        mocks.query.mockResolvedValueOnce({
+            rows: [
+                {
+                    id: "payment-1",
+                    order_id: "order-1",
+                    escrow_id: "escrow-1",
+                    status: "funded",
+                },
+            ],
+        });
+
+        const result = await reconcileSettlements();
+
+        expect(result.totalPayments).toBe(1);
+        expect(result.discrepancies).toHaveLength(0);
+        expect(result.resolved).toBe(0);
+        expect(result.failed).toBe(0);
     });
 
-    it("should detect status mismatch discrepancies", async () => {
-        // Test that discrepancies are properly detected
-        const dbStatus = "pending";
-        const onChainStatus = "released";
+    it("should detect and resolve mismatched settlement statuses", async () => {
+        mocks.tracedFetch.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                data: { status: "released" },
+            }),
+        });
 
-        expect(dbStatus).not.toBe(onChainStatus);
+        mocks.query
+            .mockResolvedValueOnce({
+                rows: [{
+                    id: "payment-1",
+                    order_id: "order-1",
+                    escrow_id: "escrow-1",
+                    status: "pending",
+                }],
+            })
+            .mockResolvedValueOnce({ rowCount: 1 })
+            .mockResolvedValueOnce({
+                rows: [{ status: "pending", updated_at: new Date() }],
+            })
+            .mockResolvedValueOnce({ rowCount: 1 })
+            .mockResolvedValueOnce({ rowCount: 1 });
+
+        const result = await reconcileSettlements();
+
+        expect(result.discrepancies).toHaveLength(1);
+        expect(result.discrepancies[0].discrepancyType)
+            .toBe("status_mismatch");
+        expect(result.resolved).toBe(1);
+        expect(result.failed).toBe(0);
     });
 
-    it("should resolve discrepancies with concurrent update safety", async () => {
-        // Test concurrent update safety mechanisms
-        const attempts = [
-            { status: "failed", reason: "concurrent update detected" },
-            { status: "success", reason: "lock acquired" },
-        ];
+    it("should skip missing on-chain escrow transactions", async () => {
+        mocks.tracedFetch.mockResolvedValueOnce({
+            ok: false,
+            status: 404,
+        });
 
-        expect(attempts.length).toBeGreaterThan(0);
+        mocks.query.mockResolvedValueOnce({
+            rows: [{
+                id: "payment-2",
+                order_id: "order-2",
+                escrow_id: "missing-escrow",
+                status: "pending",
+            }],
+        });
+
+        const result = await reconcileSettlements();
+
+        expect(result.totalPayments).toBe(1);
+        expect(result.discrepancies).toHaveLength(0);
+        expect(result.resolved).toBe(0);
     });
 
-    it("should handle concurrent updates gracefully", async () => {
-        // Test that concurrent modifications are handled
-        const conflictScenario = {
-            initial: "pending",
-            concurrent: "funded",
-            expected: "handled",
-        };
+    it("should handle failed upstream RPC requests gracefully", async () => {
+        mocks.tracedFetch.mockRejectedValueOnce(
+            new Error("Upstream RPC unavailable")
+        );
 
-        expect(conflictScenario.initial).not.toBe(conflictScenario.concurrent);
+        mocks.query.mockResolvedValueOnce({
+            rows: [{
+                id: "payment-3",
+                order_id: "order-3",
+                escrow_id: "escrow-3",
+                status: "pending",
+            }],
+        });
+
+        const result = await reconcileSettlements();
+
+        expect(result.totalPayments).toBe(1);
+        expect(result.discrepancies).toHaveLength(0);
+        expect(result.failed).toBe(0);
+        expect(mocks.logger.error).toHaveBeenCalled();
     });
 
-    it("should skip payments without escrow_id", async () => {
-        // Test that payments without escrow IDs are skipped
-        const payments = [
-            { id: "1", escrow_id: "e1", status: "pending" },
-            { id: "2", escrow_id: null, status: "pending" },
-            { id: "3", escrow_id: "e3", status: "funded" },
-        ];
+    it("should return empty results when no payments exist", async () => {
+        mocks.query.mockResolvedValueOnce({ rows: [] });
 
-        const withEscrow = payments.filter((p) => p.escrow_id !== null);
-        expect(withEscrow.length).toBeLessThan(payments.length);
-    });
+        const result = await reconcileSettlements();
 
-    it("should collect reconciliation results", async () => {
-        // Test result collection
-        const result = {
-            totalPayments: 3,
-            discrepancies: [],
-            resolved: 0,
-            failed: 0,
-            duration: 1234,
-        };
-
-        expect(result).toHaveProperty("totalPayments");
-        expect(result).toHaveProperty("discrepancies");
-        expect(result).toHaveProperty("resolved");
-        expect(result).toHaveProperty("failed");
-        expect(result).toHaveProperty("duration");
-    });
-
-    it("should detect released status mismatch", async () => {
-        const discrepancy = {
-            dbStatus: "pending",
-            onChainStatus: "released",
-            type: "status_mismatch",
-        };
-
-        expect(discrepancy.dbStatus).not.toBe(discrepancy.onChainStatus);
-        expect(discrepancy.type).toBe("status_mismatch");
-    });
-
-    it("should detect refunded status mismatch", async () => {
-        const discrepancy = {
-            dbStatus: "funded",
-            onChainStatus: "refunded",
-            type: "status_mismatch",
-        };
-
-        expect(discrepancy.dbStatus).not.toBe(discrepancy.onChainStatus);
-    });
-
-    it("should maintain idempotent reconciliation", async () => {
-        // Running reconciliation multiple times should be safe
-        const payments = [
-            { id: "1", status: "pending", escrow_id: "e1" },
-            { id: "2", status: "funded", escrow_id: "e2" },
-        ];
-
-        const reconcileOnce = payments.filter((p) => p.status === "pending");
-        const reconcileTwice = payments.filter((p) => p.status === "pending");
-
-        expect(reconcileOnce.length).toBe(reconcileTwice.length);
-    });
-
-    it("should log reconciliation start and completion", async () => {
-        // Verify logging occurs
-        const events = ["reconciliation_started", "reconciliation_completed"];
-
-        expect(events[0]).toBe("reconciliation_started");
-        expect(events[1]).toBe("reconciliation_completed");
+        expect(result.totalPayments).toBe(0);
+        expect(result.discrepancies).toHaveLength(0);
+        expect(result.resolved).toBe(0);
+        expect(result.failed).toBe(0);
     });
 });
