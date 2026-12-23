@@ -27,6 +27,7 @@ export interface EmbeddingCacheEntry {
 export interface EmbeddingCacheConfig {
   maxEntries: number;
   ttlMs: number;
+  dimensions: number;
 }
 
 export interface EmbeddingCacheMetrics {
@@ -45,6 +46,7 @@ export interface EmbeddingCacheMetrics {
 const DEFAULT_CONFIG: EmbeddingCacheConfig = {
   maxEntries: 10000,
   ttlMs: 24 * 60 * 60 * 1000, // 24 hours
+  dimensions: 1536,
 };
 
 // ---------------------------------------------------------------------------
@@ -68,10 +70,22 @@ let metrics = {
 // ---------------------------------------------------------------------------
 
 export function configureEmbeddingCache(cfg: Partial<EmbeddingCacheConfig>): void {
-  config = { ...DEFAULT_CONFIG, ...cfg };
+  const next = { ...config, ...cfg };
+  if (!Number.isInteger(next.maxEntries) || next.maxEntries < 1) {
+    throw new Error("Embedding cache maxEntries must be a positive integer");
+  }
+  if (!Number.isInteger(next.ttlMs) || next.ttlMs < 1) {
+    throw new Error("Embedding cache ttlMs must be a positive integer");
+  }
+  if (!Number.isInteger(next.dimensions) || next.dimensions < 1) {
+    throw new Error("Embedding cache dimensions must be a positive integer");
+  }
+  config = next;
+  evictLeastRecentlyUsed();
   log.info("Embedding cache configured", {
     maxEntries: config.maxEntries,
     ttlMs: config.ttlMs,
+    dimensions: config.dimensions,
   });
 }
 
@@ -136,39 +150,61 @@ function evictExpired(): number {
 // Public API
 // ---------------------------------------------------------------------------
 
+function isValidVector(vector: unknown): vector is number[] {
+  return (
+    Array.isArray(vector) &&
+    vector.length === config.dimensions &&
+    vector.every((value) => typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+function removeKey(key: string): void {
+  cache.delete(key);
+  const idx = accessOrder.indexOf(key);
+  if (idx >= 0) accessOrder.splice(idx, 1);
+}
+
 export function getCachedEmbedding(productTextHash: string): number[] | null {
   const startTime = performance.now();
+  metrics.totalRequests++;
 
   const entry = cache.get(productTextHash);
-
-  metrics.totalRequests++;
-  metrics.totalLatencyMs += performance.now() - startTime;
-
   if (!entry) {
     metrics.misses++;
+    metrics.totalLatencyMs += performance.now() - startTime;
     return null;
   }
 
-  if (isExpired(entry)) {
-    cache.delete(productTextHash);
-    const idx = accessOrder.indexOf(productTextHash);
-    if (idx >= 0) accessOrder.splice(idx, 1);
+  if (isExpired(entry) || !isValidVector(entry.vector)) {
+    removeKey(productTextHash);
     metrics.misses++;
+    metrics.totalLatencyMs += performance.now() - startTime;
     return null;
   }
 
   moveToFront(productTextHash);
   metrics.hits++;
+  metrics.totalLatencyMs += performance.now() - startTime;
 
   log.debug("Embedding cache hit", { productTextHash });
   return entry.vector;
 }
 
 export function setCachedEmbedding(productTextHash: string, vector: number[]): void {
+  const candidate: unknown = vector;
+  if (!isValidVector(candidate)) {
+    log.warn("Rejected invalid embedding vector", {
+      productTextHash,
+      expectedDimensions: config.dimensions,
+      actualLength: Array.isArray(candidate) ? candidate.length : undefined,
+    });
+    return;
+  }
+
   const now = Date.now();
   const entry: EmbeddingCacheEntry = {
     productTextHash,
-    vector,
+    vector: candidate,
     cachedAt: now,
   };
 
@@ -206,6 +242,10 @@ export function clearEmbeddingCache(): void {
   log.info("Embedding cache cleared");
 }
 
+export function resetEmbeddingCacheConfig(): void {
+  config = { ...DEFAULT_CONFIG };
+}
+
 export function invalidateEmbeddingCache(pattern?: RegExp): number {
   let invalidated = 0;
   if (!pattern) {
@@ -216,9 +256,7 @@ export function invalidateEmbeddingCache(pattern?: RegExp): number {
 
   for (const [key, entry] of cache.entries()) {
     if (pattern.test(entry.productTextHash)) {
-      cache.delete(key);
-      const idx = accessOrder.indexOf(key);
-      if (idx >= 0) accessOrder.splice(idx, 1);
+      removeKey(key);
       invalidated++;
     }
   }
@@ -232,12 +270,15 @@ export function invalidateEmbeddingCache(pattern?: RegExp): number {
 // ---------------------------------------------------------------------------
 
 let cleanupInterval: ReturnType<typeof setInterval> | null = null;
+let shutdownHooksRegistered = false;
 
 export function startPeriodicCleanup(intervalMs: number = 60 * 60 * 1000): void {
   if (cleanupInterval) return;
   cleanupInterval = setInterval(() => {
     evictExpired();
   }, intervalMs);
+  cleanupInterval.unref?.();
+  registerShutdownHooks();
   log.debug("Embedding cache periodic cleanup started", { intervalMs });
 }
 
@@ -247,4 +288,24 @@ export function stopPeriodicCleanup(): void {
     cleanupInterval = null;
     log.debug("Embedding cache periodic cleanup stopped");
   }
+}
+
+function registerShutdownHooks(): void {
+  if (shutdownHooksRegistered) return;
+  shutdownHooksRegistered = true;
+  process.once("beforeExit", stopPeriodicCleanup);
+  process.once("exit", stopPeriodicCleanup);
+  process.once("SIGINT", stopPeriodicCleanup);
+  process.once("SIGTERM", stopPeriodicCleanup);
+}
+
+export function resetEmbeddingCacheForTests(): void {
+  stopPeriodicCleanup();
+  clearEmbeddingCache();
+  resetEmbeddingCacheConfig();
+  process.removeListener("beforeExit", stopPeriodicCleanup);
+  process.removeListener("exit", stopPeriodicCleanup);
+  process.removeListener("SIGINT", stopPeriodicCleanup);
+  process.removeListener("SIGTERM", stopPeriodicCleanup);
+  shutdownHooksRegistered = false;
 }

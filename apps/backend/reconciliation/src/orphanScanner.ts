@@ -180,21 +180,17 @@ async function linkOrphanedTransactionToOrder(tx: OrphanedTransaction & { matche
 }
 
 async function quarantineOrphanedTransaction(tx: OrphanedTransaction): Promise<void> {
-  // `tx_hash` (not the surrogate `id` PK) is the natural dedup key, so repeated
-  // scans upsert the same row instead of violating its unique constraint —
-  // Postgres only suppresses conflicts on the constraint `conflictFields` names.
-  await OrphanedTransactionQuarantine.upsert(
-    {
-      txHash: tx.txHash,
-      sourceAccount: tx.sourceAccount,
-      destinationAccount: tx.destinationAccount,
-      amountStroops: tx.amountStroops,
-      memo: tx.memo ?? null,
-      ledgerSequence: tx.ledgerSequence,
-      status: "pending_review",
-    },
-    { conflictFields: ["tx_hash"] } as any
-  );
+  // `tx_hash` is the natural dedup key (unique on the model), so repeated scans
+  // upsert the same row instead of violating its unique constraint.
+  await OrphanedTransactionQuarantine.upsert({
+    txHash: tx.txHash,
+    sourceAccount: tx.sourceAccount,
+    destinationAccount: tx.destinationAccount,
+    amountStroops: tx.amountStroops,
+    memo: tx.memo ?? null,
+    ledgerSequence: tx.ledgerSequence,
+    status: "pending_review",
+  });
   log.warn("Quarantined unmatched incoming escrow payment", {
     txHash: tx.txHash,
     destinationAccount: tx.destinationAccount,
