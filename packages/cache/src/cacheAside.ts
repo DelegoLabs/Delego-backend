@@ -22,9 +22,30 @@ function tagIndexKey(tag: string): string {
 
 export interface GetOrSetOptions<T> {
   ttlSeconds: number;
+  /**
+   * Optional additive TTL jitter in seconds. The stored TTL is chosen uniformly
+   * from integer seconds in `[ttlSeconds, ttlSeconds + ttlJitterSeconds)`.
+   * Defaults to 0 (exact `ttlSeconds`).
+   */
+  ttlJitterSeconds?: number;
+  /** Injectable RNG for deterministic TTL jitter; defaults to `Math.random`. */
+  random?: () => number;
   tags?: string[];
   /** Called on a cache miss to produce the value that gets cached. */
   loader: () => Promise<T>;
+}
+
+// Coalesce misses per client + key so a hot key's expiry triggers one loader call.
+const inFlightLoads = new WeakMap<CacheRedisClient, Map<string, Promise<unknown>>>();
+
+function resolveTtlSeconds<T>(options: GetOrSetOptions<T>): number {
+  const jitterSeconds = options.ttlJitterSeconds ?? 0;
+  if (!Number.isFinite(jitterSeconds) || jitterSeconds < 0) {
+    throw new Error("ttlJitterSeconds must be a non-negative finite number");
+  }
+  if (jitterSeconds === 0) return options.ttlSeconds;
+  const random = options.random ?? Math.random;
+  return options.ttlSeconds + Math.floor(random() * jitterSeconds);
 }
 
 interface CacheStats {
@@ -52,11 +73,10 @@ export function resetCacheStats(): void {
  * Cache-aside read: return the cached value if present, otherwise invoke
  * `loader`, store the result (with TTL and tag index), and return it.
  *
- * Concurrency note: this does not implement single-flight / request
- * coalescing — two concurrent misses for the same key will both call
- * `loader`. That's an intentional simplicity tradeoff for a first cut;
- * callers with expensive loaders and high concurrency should add
- * coalescing (e.g. a per-key in-flight promise map) on top.
+ * Concurrent cache misses for the same key and client share one in-flight
+ * loader call (single-flight / stampede protection); the in-flight entry is
+ * cleared on both success and failure so later misses can retry. Optional
+ * `ttlJitterSeconds` spreads expiry times across hot keys.
  */
 export async function getOrSet<T>(
   client: CacheRedisClient,
@@ -72,9 +92,34 @@ export async function getOrSet<T>(
   }
 
   stats.misses += 1;
-  const value = await options.loader();
-  await setCacheEntry(client, key, value, options.ttlSeconds, options.tags ?? []);
-  return value;
+
+  let clientLoads = inFlightLoads.get(client);
+  if (!clientLoads) {
+    clientLoads = new Map();
+    inFlightLoads.set(client, clientLoads);
+  }
+
+  const existing = clientLoads.get(key);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+
+  const loads = clientLoads;
+  // Defer the loader to a microtask so the map is populated before the
+  // loader runs (otherwise a synchronously throwing loader's finally would
+  // clear the entry before it was set).
+  const load = Promise.resolve().then(async () => {
+    try {
+      const ttlSeconds = resolveTtlSeconds(options);
+      const value = await options.loader();
+      await setCacheEntry(client, key, value, ttlSeconds, options.tags ?? []);
+      return value;
+    } finally {
+      loads.delete(key);
+    }
+  });
+  loads.set(key, load);
+  return load;
 }
 
 /** Write a value into the cache directly (bypassing the loader), with tags and TTL. */
