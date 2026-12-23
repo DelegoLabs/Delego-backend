@@ -52,6 +52,42 @@ describe("TenantRateLimiter", () => {
     expect(TENANT_RATE_LIMIT_TIERS.free.burstAllowance).toBe(10);
   });
 
+  it("decrements Retry-After as the Free tier sliding window advances and recovers on reset", async () => {
+    const limiter = new TenantRateLimiter(new InMemorySlidingWindowClient());
+
+    // Exhaust steady-state (60) + burst (10) at t = 0.
+    for (let i = 0; i < 60; i++) {
+      expect((await limiter.check("free-decay-user", "free")).allowed).toBe(true);
+    }
+    for (let i = 0; i < 10; i++) {
+      const burst = await limiter.check("free-decay-user", "free");
+      expect(burst.allowed).toBe(true);
+      expect(burst.remaining).toBe(0);
+      expect(burst.headers["Retry-After"]).toBeUndefined();
+    }
+
+    // 15s into the 60s window => 45s remaining until oldest request ages out.
+    vi.advanceTimersByTime(15_000);
+    const midWindowDenied = await limiter.check("free-decay-user", "free");
+    expect(midWindowDenied.allowed).toBe(false);
+    expect(midWindowDenied.retryAfterSeconds).toBe(45);
+    expect(midWindowDenied.headers["Retry-After"]).toBe("45");
+
+    // 59.5s into the window => rounds up to 1s (never 0).
+    vi.advanceTimersByTime(44_500);
+    const nearResetDenied = await limiter.check("free-decay-user", "free");
+    expect(nearResetDenied.allowed).toBe(false);
+    expect(nearResetDenied.retryAfterSeconds).toBe(1);
+    expect(nearResetDenied.headers["Retry-After"]).toBe("1");
+
+    // Once the 60s window elapses, requests are admitted again with fresh quota.
+    vi.advanceTimersByTime(500);
+    const recovered = await limiter.check("free-decay-user", "free");
+    expect(recovered.allowed).toBe(true);
+    expect(recovered.remaining).toBe(59);
+    expect(recovered.headers["Retry-After"]).toBeUndefined();
+  });
+
   it("reports the three RateLimit headers on allowed requests", async () => {
     const limiter = new TenantRateLimiter(new InMemorySlidingWindowClient(), SMALL_TIERS);
 
