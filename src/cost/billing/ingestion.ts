@@ -370,6 +370,7 @@ export class GCPBillingProvider implements BillingProvider {
 export class BillingIngestionService {
   private providers: Map<CloudProvider, BillingProvider> = new Map();
   private config: CostOptimizationConfig;
+  private ingestionInterval: NodeJS.Timeout | null = null;
 
   constructor(config: CostOptimizationConfig) {
     this.config = config;
@@ -378,19 +379,19 @@ export class BillingIngestionService {
 
   private initializeProviders(): void {
     // Initialize AWS provider
-    if (this.config.providers.aws?.enabled && this.config.providers.aws) {
+    if (this.config.providers?.aws?.enabled && this.config.providers.aws) {
       const awsProvider = new AWSBillingProvider(this.config.providers.aws);
       this.providers.set("aws", awsProvider);
     }
 
     // Initialize Azure provider
-    if (this.config.providers.azure?.enabled && this.config.providers.azure) {
+    if (this.config.providers?.azure?.enabled && this.config.providers.azure) {
       const azureProvider = new AzureBillingProvider(this.config.providers.azure);
       this.providers.set("azure", azureProvider);
     }
 
     // Initialize GCP provider
-    if (this.config.providers.gcp?.enabled && this.config.providers.gcp) {
+    if (this.config.providers?.gcp?.enabled && this.config.providers.gcp) {
       const gcpProvider = new GCPBillingProvider(this.config.providers.gcp);
       this.providers.set("gcp", gcpProvider);
     }
@@ -499,8 +500,30 @@ export class BillingIngestionService {
     // Run immediately on start
     await runIngestion();
 
+    // Clear any previously scheduled interval before scheduling a new one
+    if (this.ingestionInterval) {
+      clearInterval(this.ingestionInterval);
+      this.ingestionInterval = null;
+    }
+
     // Schedule periodic execution
-    setInterval(runIngestion, intervalHours * 60 * 60 * 1000);
+    const handle = setInterval(() => {
+      void runIngestion();
+    }, intervalHours * 60 * 60 * 1000);
+    if (typeof handle.unref === "function") {
+      handle.unref();
+    }
+    this.ingestionInterval = handle;
+  }
+
+  /**
+   * Stop periodic billing ingestion and clear the tracked interval timer.
+   */
+  stop(): void {
+    if (this.ingestionInterval) {
+      clearInterval(this.ingestionInterval);
+      this.ingestionInterval = null;
+    }
   }
 
   private async persistRecords(records: BillingRecord[]): Promise<void> {
