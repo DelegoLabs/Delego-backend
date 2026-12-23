@@ -3,6 +3,8 @@
  * Issue #41
  */
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
+import * as net from "node:net";
+import type * as http from "node:http";
 
 vi.mock("@delegolabs/utils", () => ({
   createLogger: () => ({
@@ -135,6 +137,8 @@ import {
   broadcastTransactionEvent,
   getSubscriberCount,
   getTotalConnectionCount,
+  startWebSocketServer,
+  stopWebSocketServer,
 } from "./server.js";
 
 describe("broadcastTransactionEvent", () => {
@@ -223,5 +227,158 @@ describe("heartbeat configuration", () => {
     // Simulate pong received
     conn.isAlive = true;
     expect(conn.isAlive).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Server integration: auth handshake, heartbeat pruning, graceful shutdown
+// ---------------------------------------------------------------------------
+
+function waitForListening(server: http.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (server.listening) {
+      const addr = server.address();
+      resolve(typeof addr === "object" && addr ? addr.port : 0);
+      return;
+    }
+    server.once("listening", () => {
+      const addr = server.address();
+      resolve(typeof addr === "object" && addr ? addr.port : 0);
+    });
+    server.once("error", reject);
+  });
+}
+
+function openUpgrade(
+  port: number,
+  path: string,
+  headers: Record<string, string> = {},
+): Promise<{ socket: net.Socket; response: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1", () => {
+      const key = Buffer.from("test-websocket-key-12345").toString("base64");
+      const lines = [
+        `GET ${path} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Key: ${key}`,
+        "Sec-WebSocket-Version: 13",
+        ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+        "",
+        "",
+      ];
+      socket.write(lines.join("\r\n"));
+    });
+
+    let response = "";
+    const onData = (chunk: Buffer) => {
+      response += chunk.toString();
+      if (response.includes("\r\n\r\n")) {
+        socket.off("data", onData);
+        resolve({ socket, response });
+      }
+    };
+
+    socket.on("data", onData);
+    socket.on("error", reject);
+  });
+}
+
+function waitForClose(socket: net.Socket): Promise<void> {
+  return new Promise((resolve) => {
+    if (socket.destroyed) {
+      resolve();
+      return;
+    }
+    socket.once("close", () => resolve());
+  });
+}
+
+describe("WebSocket server auth and lifecycle", () => {
+  let server: http.Server;
+  let port: number;
+
+  beforeEach(async () => {
+    server = startWebSocketServer(0);
+    port = await waitForListening(server);
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await stopWebSocketServer();
+  });
+
+  it("rejects connections without a token (401)", async () => {
+    const { socket, response } = await openUpgrade(
+      port,
+      "/ws/transactions/GABC",
+    );
+    expect(response).toContain("401 Unauthorized");
+    await waitForClose(socket);
+    expect(getTotalConnectionCount()).toBe(0);
+  });
+
+  it("rejects connections with an invalid token (401)", async () => {
+    const { socket, response } = await openUpgrade(
+      port,
+      "/ws/transactions/GABC?token=not-a-valid-jwt",
+    );
+    expect(response).toContain("401 Unauthorized");
+    await waitForClose(socket);
+    expect(getTotalConnectionCount()).toBe(0);
+  });
+
+  it("accepts a valid token and subscribes the connection (101)", async () => {
+    const token = signJwt({ sub: "user-123" }, 300);
+    const { socket, response } = await openUpgrade(
+      port,
+      `/ws/transactions/GABC?token=${token}`,
+    );
+    expect(response).toContain("101 Switching Protocols");
+    expect(getTotalConnectionCount()).toBe(1);
+    expect(getSubscriberCount("GABC")).toBe(1);
+    socket.destroy();
+  });
+
+  it("prunes dead connections when pong is not received", async () => {
+    // Restart the server under faked interval timers so the heartbeat can be
+    // driven deterministically.
+    await stopWebSocketServer();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    server = startWebSocketServer(0);
+    port = await waitForListening(server);
+
+    const token = signJwt({ sub: "user-123" }, 300);
+    const { socket, response } = await openUpgrade(
+      port,
+      `/ws/transactions/GDEAD?token=${token}`,
+    );
+    expect(response).toContain("101 Switching Protocols");
+    expect(getTotalConnectionCount()).toBe(1);
+
+    const closed = waitForClose(socket);
+    // First tick marks the connection not-alive and sends a ping; second tick
+    // prunes it because no pong was received.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await closed;
+    expect(getTotalConnectionCount()).toBe(0);
+    expect(getSubscriberCount("GDEAD")).toBe(0);
+  });
+
+  it("stopWebSocketServer closes connections and clears state", async () => {
+    const token = signJwt({ sub: "user-123" }, 300);
+    const { socket, response } = await openUpgrade(
+      port,
+      `/ws/transactions/GSHUT?token=${token}`,
+    );
+    expect(response).toContain("101 Switching Protocols");
+    expect(getTotalConnectionCount()).toBe(1);
+
+    const closed = waitForClose(socket);
+    await stopWebSocketServer();
+    await closed;
+    expect(getTotalConnectionCount()).toBe(0);
+    expect(getSubscriberCount("GSHUT")).toBe(0);
   });
 });
