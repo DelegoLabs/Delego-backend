@@ -7,7 +7,12 @@
  */
 
 export function renderDashboard(serviceName: string): string {
-  const esc = serviceName.replace(/</g, "&lt;");
+  const esc = serviceName
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

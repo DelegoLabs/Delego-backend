@@ -109,6 +109,61 @@ export class BlendYieldCoordinator {
   }
 
   /**
+   * Check the current value of a supply position (principal + accrued interest).
+   * Gracefully handles APY fetch failures.
+   */
+  async checkPositionValue(escrowId: string): Promise<InterestAccrualRecord | null> {
+    try {
+      const positionResult = await this.db.query(
+        `SELECT * FROM blend_supply_positions WHERE escrow_id = $1 AND withdrawn = false`,
+        [escrowId],
+      );
+
+      if (positionResult.rows.length === 0) return null;
+
+      const position = positionResult.rows[0] as BlendSupplyPosition;
+      const apyReading = await this.fetchValidApy();
+
+      // If APY is invalid, log but continue with principal only
+      if (!apyReading.isValid) {
+        log.warn("Using principal-only value due to invalid APY", {
+          escrowId,
+          apyError: apyReading.error,
+        });
+      }
+
+      // Calculate yield based on valid APY
+      let yieldEarned = "0";
+      if (apyReading.isValid && apyReading.apy > 0) {
+        const principal = BigInt(position.depositedAmountStroops);
+        // Simple interest calculation: principal * APY (annualized, simplified)
+        const yieldBigInt = (principal * BigInt(Math.floor(apyReading.apy * 10000))) / BigInt(10000 * 100);
+        yieldEarned = yieldBigInt.toString();
+      }
+
+      const principal = BigInt(position.depositedAmountStroops);
+      const total = principal + BigInt(yieldEarned);
+
+      return {
+        escrowId,
+        poolContractId: position.poolContractId,
+        assetAddress: position.assetAddress,
+        principalStroops: principal.toString(),
+        yieldStroops: yieldEarned,
+        totalValueStroops: total.toString(),
+        ledger: 0,
+        recordedAt: new Date().toISOString(),
+      };
+    } catch (err) {
+      log.error("checkPositionValue failed", {
+        escrowId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
+  }
+
+  /**
    * Deposit USDC into a Blend Protocol lending pool via Soroban invocation.
    * Called when escrow funds are locked.
    */
