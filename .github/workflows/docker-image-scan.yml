@@ -41,7 +41,7 @@ jobs:
           docker image inspect delego-gateway:${{ github.sha }} --format='Image size: {{.Size}} bytes'
 
       - name: Scan image with Trivy (fail on critical/high)
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.35.0
         with:
           image-ref: delego-gateway:${{ github.sha }}
           severity: "CRITICAL,HIGH"

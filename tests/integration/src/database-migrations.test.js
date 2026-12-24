@@ -256,29 +256,30 @@ suite("database migration runner", () => {
     assert.equal(rows.length, TOTAL_MIGRATION_FILES);
   });
 
-  it("applies files sharing a version in deterministic filename order", async (t) => {
+  it("fails before applying anything when versions are duplicated", async (t) => {
     const databaseUrl = await createDisposableDatabase(t);
 
     const fixture = makeFixtureDir();
     fs.writeFileSync(path.join(fixture.schemaDir, "001_dup_probe.sql"), "CREATE TABLE dup_probe (id INTEGER);\n");
-    fs.writeFileSync(path.join(fixture.migrationsDir, "002_second.sql"), "CREATE TABLE second_probe (id INTEGER);\n");
     fs.writeFileSync(path.join(fixture.migrationsDir, "002_first.sql"), "CREATE TABLE first_probe (id INTEGER);\n");
+    fs.writeFileSync(path.join(fixture.migrationsDir, "002_second.sql"), "CREATE TABLE second_probe (id INTEGER);\n");
 
     const duplicateRun = runRunner(databaseUrl, {
       schemaDir: fixture.schemaDir,
       migrationsDir: fixture.migrationsDir,
     });
 
-    assert.equal(duplicateRun.status, 0, `run failed:\n${duplicateRun.stderr}`);
+    assert.notEqual(duplicateRun.status, 0, "duplicate versions must fail the run");
+    const output = `${duplicateRun.stdout}\n${duplicateRun.stderr}`;
+    assert.match(output, /Duplicate migration version 002/);
+    assert.match(output, /002_first\.sql/);
+    assert.match(output, /002_second\.sql/);
 
-    // Versions may collide (independent feature branches), but filenames are
-    // unique, so the tie-break keeps application order deterministic.
-    const rows = await queryDatabase(databaseUrl, "SELECT filename FROM schema_migrations ORDER BY id");
-    assert.deepEqual(rows.rows.map((row) => row.filename), [
-      "schema/001_dup_probe.sql",
-      "migration/002_first.sql",
-      "migration/002_second.sql",
-    ]);
+    const tables = await listExistingTables(databaseUrl);
+    assert.ok(!tables.has("dup_probe"), "validation must happen before any SQL executes");
+    assert.ok(!tables.has("first_probe"));
+    assert.ok(!tables.has("second_probe"));
+    assert.ok(!tables.has("schema_migrations"));
   });
 
   it("applies files in deterministic numeric order regardless of filesystem order", async (t) => {
