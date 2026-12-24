@@ -73,6 +73,11 @@ interface WebhookDelivery {
 const SENSITIVE_HEADERS = ["authorization", "x-api-key", "x-auth-token", "cookie", "set-cookie"];
 const PII_FIELDS = ["email", "phone", "address", "ssn", "credit_card", "password"];
 
+function isPiiField(key: string): boolean {
+  const lowerKey = key.toLowerCase();
+  return PII_FIELDS.some((field) => lowerKey.includes(field.toLowerCase()));
+}
+
 function maskSensitiveHeaders(headers: Record<string, string>): Record<string, string> {
   const masked = { ...headers };
   for (const key of Object.keys(masked)) {
@@ -85,12 +90,11 @@ function maskSensitiveHeaders(headers: Record<string, string>): Record<string, s
 }
 
 function maskPiiInPayload(payload: Record<string, unknown>): Record<string, unknown> {
-  const masked = { ...payload };
-  
+  const masked = structuredClone(payload) as Record<string, unknown>;
+
   function maskObject(obj: Record<string, unknown>): void {
     for (const key of Object.keys(obj)) {
-      const lowerKey = key.toLowerCase();
-      if (PII_FIELDS.includes(lowerKey)) {
+      if (isPiiField(key)) {
         obj[key] = "***MASKED***";
       } else if (typeof obj[key] === "object" && obj[key] !== null) {
         if (Array.isArray(obj[key])) {
@@ -105,7 +109,7 @@ function maskPiiInPayload(payload: Record<string, unknown>): Record<string, unkn
       }
     }
   }
-  
+
   maskObject(masked);
   return masked;
 }

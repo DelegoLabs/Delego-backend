@@ -14,18 +14,19 @@ import {
   invalidateEmbeddingCache,
   startPeriodicCleanup,
   stopPeriodicCleanup,
+  resetEmbeddingCacheForTests,
 } from "./embeddingCache.js";
 
 describe("Embedding Cache", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    clearEmbeddingCache();
-    configureEmbeddingCache({ maxEntries: 3, ttlMs: 1000 });
+    resetEmbeddingCacheForTests();
+    configureEmbeddingCache({ maxEntries: 3, ttlMs: 1000, dimensions: 3 });
   });
 
   afterEach(() => {
+    resetEmbeddingCacheForTests();
     vi.useRealTimers();
-    stopPeriodicCleanup();
   });
 
   describe("generateEmbeddingCacheKey", () => {
@@ -49,7 +50,7 @@ describe("Embedding Cache", () => {
     });
 
     it("stores and retrieves embedding", () => {
-      const vector = [0.1, 0.2, 0.3, 0.4];
+      const vector = [0.1, 0.2, 0.3];
       const key = generateEmbeddingCacheKey("test query");
 
       setCachedEmbedding(key, vector);
@@ -220,10 +221,61 @@ describe("Embedding Cache", () => {
 
   describe("configureEmbeddingCache", () => {
     it("updates configuration", () => {
-      configureEmbeddingCache({ maxEntries: 5000, ttlMs: 3600000 });
+      configureEmbeddingCache({ maxEntries: 5000, ttlMs: 3600000, dimensions: 3 });
 
       const metrics = getEmbeddingCacheMetrics();
       expect(metrics.cacheSize).toBe(0);
+    });
+
+    it("rejects non-positive maxEntries", () => {
+      expect(() => configureEmbeddingCache({ maxEntries: 0 })).toThrow("maxEntries");
+    });
+
+    it("evicts immediately when maxEntries is lowered", () => {
+      setCachedEmbedding(generateEmbeddingCacheKey("q1"), [1, 2, 3]);
+      setCachedEmbedding(generateEmbeddingCacheKey("q2"), [2, 3, 4]);
+      setCachedEmbedding(generateEmbeddingCacheKey("q3"), [3, 4, 5]);
+
+      configureEmbeddingCache({ maxEntries: 2 });
+
+      const metrics = getEmbeddingCacheMetrics();
+      expect(metrics.cacheSize).toBe(2);
+      expect(metrics.evictions).toBe(1);
+      expect(getCachedEmbedding(generateEmbeddingCacheKey("q1"))).toBeNull();
+      expect(getCachedEmbedding(generateEmbeddingCacheKey("q2"))).toEqual([2, 3, 4]);
+      expect(getCachedEmbedding(generateEmbeddingCacheKey("q3"))).toEqual([3, 4, 5]);
+    });
+  });
+
+  describe("vector validation", () => {
+    it("rejects NaN vectors", () => {
+      const key = generateEmbeddingCacheKey("nan");
+      setCachedEmbedding(key, [0.1, Number.NaN, 0.3]);
+      expect(getCachedEmbedding(key)).toBeNull();
+      expect(getEmbeddingCacheMetrics().cacheSize).toBe(0);
+    });
+
+    it("rejects Infinity vectors", () => {
+      const key = generateEmbeddingCacheKey("inf");
+      setCachedEmbedding(key, [0.1, Number.POSITIVE_INFINITY, 0.3]);
+      expect(getCachedEmbedding(key)).toBeNull();
+    });
+
+    it("rejects mismatched-dimension vectors", () => {
+      const key = generateEmbeddingCacheKey("dims");
+      setCachedEmbedding(key, [0.1, 0.2]);
+      expect(getCachedEmbedding(key)).toBeNull();
+      expect(getEmbeddingCacheMetrics().cacheSize).toBe(0);
+    });
+
+    it("drops invalid cached entries on read", () => {
+      const key = generateEmbeddingCacheKey("stale");
+      setCachedEmbedding(key, [1, 2, 3]);
+      configureEmbeddingCache({ dimensions: 2 });
+
+      expect(getCachedEmbedding(key)).toBeNull();
+      expect(getEmbeddingCacheMetrics().cacheSize).toBe(0);
+      expect(getEmbeddingCacheMetrics().misses).toBe(1);
     });
   });
 
@@ -246,6 +298,36 @@ describe("Embedding Cache", () => {
 
       expect(getCachedEmbedding(key)).toBeNull();
 
+      stopPeriodicCleanup();
+    });
+
+    it("does not keep duplicate intervals when started repeatedly", () => {
+      const key = generateEmbeddingCacheKey("dup");
+      setCachedEmbedding(key, [0.1, 0.2, 0.3]);
+
+      startPeriodicCleanup(100);
+      startPeriodicCleanup(100);
+      vi.advanceTimersByTime(1200); // past TTL (1000ms) + cleanup interval
+
+      const metrics = getEmbeddingCacheMetrics();
+      expect(metrics.cacheSize).toBe(0);
+      expect(metrics.evictions).toBe(1);
+
+      stopPeriodicCleanup();
+    });
+
+    it("registers shutdown cleanup hooks once", () => {
+      const onceSpy = vi.spyOn(process, "once");
+      startPeriodicCleanup(100);
+      startPeriodicCleanup(100);
+
+      const signals = onceSpy.mock.calls.map((call) => call[0]);
+      expect(signals.filter((s) => s === "beforeExit")).toHaveLength(1);
+      expect(signals.filter((s) => s === "exit")).toHaveLength(1);
+      expect(signals.filter((s) => s === "SIGINT")).toHaveLength(1);
+      expect(signals.filter((s) => s === "SIGTERM")).toHaveLength(1);
+
+      onceSpy.mockRestore();
       stopPeriodicCleanup();
     });
   });

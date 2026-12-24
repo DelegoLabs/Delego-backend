@@ -11,6 +11,12 @@ import type {
   HealthCheckResponse,
   LLMMessage,
   EmergencyBroadcastSignal,
+  DlqTriagePolicy,
+  FaucetRequest,
+  PollingSchedule,
+  TaxCalculationParams,
+  TaxCalculationResult,
+  TaxItemCategory,
 } from "./index.js";
 
 describe("@delegolabs/types", () => {
@@ -111,5 +117,57 @@ describe("@delegolabs/types", () => {
       version: "0.0.1",
     };
     expect(agent.role).toBe("buyer");
+  });
+
+  it("exports DlqTriagePolicy type (issue #1027)", () => {
+    expectTypeOf<DlqTriagePolicy>().toEqualTypeOf<import("./dlq.js").DlqTriagePolicy>();
+    const policy: DlqTriagePolicy = {
+      transientErrorPatterns: ["ETIMEDOUT", "ECONNRESET"],
+      maxAutomaticRetries: 3,
+      slackWebhookUrl: "https://hooks.slack.com/services/test",
+    };
+    expect(policy.maxAutomaticRetries).toBe(3);
+  });
+
+  it("exports FaucetRequest type (issue #1027)", () => {
+    expectTypeOf<FaucetRequest>().toEqualTypeOf<import("./wallet.js").FaucetRequest>();
+    const req: FaucetRequest = {
+      destinationAddress: "GABC123",
+      tokenCode: "XLM",
+      clientToken: "captcha-token",
+    };
+    expect(req.destinationAddress).toBe("GABC123");
+  });
+
+  it("exports PollingSchedule type (issue #1027)", () => {
+    expectTypeOf<PollingSchedule>().toEqualTypeOf<import("./payment.js").PollingSchedule>();
+    const schedule: PollingSchedule = {
+      nextPollAt: new Date("2025-01-01T00:00:00Z"),
+      pollIntervalMinutes: 10,
+      consecutiveUnchangedCount: 2,
+    };
+    expect(schedule.pollIntervalMinutes).toBe(10);
+  });
+
+  it("exports TaxCalculationParams, TaxCalculationResult, and TaxItemCategory types (issue #1027)", () => {
+    expectTypeOf<TaxCalculationParams>().toEqualTypeOf<import("./tax.js").TaxCalculationParams>();
+    expectTypeOf<TaxCalculationResult>().toEqualTypeOf<import("./tax.js").TaxCalculationResult>();
+    expectTypeOf<TaxItemCategory>().toEqualTypeOf<import("./tax.js").TaxItemCategory>();
+    const params: TaxCalculationParams = {
+      buyerCountry: "US",
+      buyerPostalCode: "94105",
+      merchantCountry: "US",
+      merchantPostalCode: "10001",
+      itemCategory: "physical_goods" as TaxItemCategory,
+      amountStroops: "10000000",
+    };
+    const result: TaxCalculationResult = {
+      taxJurisdiction: "US-CA",
+      taxRateBasisPoints: 875,
+      taxAmountStroops: "875000",
+      isReverseCharge: false,
+    };
+    expect(params.buyerCountry).toBe("US");
+    expect(result.taxRateBasisPoints).toBe(875);
   });
 });

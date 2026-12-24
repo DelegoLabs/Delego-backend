@@ -209,6 +209,24 @@ let sentinelClient: Redis | null = null;
 let sentinelReconnectManager: SentinelReconnectManager | null = null;
 let healthMonitor: RedisClusterHealthMonitor | null = null;
 
+interface RedisErrorEmitter {
+  on(event: "error", listener: (error: Error) => void): unknown;
+}
+
+/**
+ * Attach an error listener immediately after constructing an ioredis client.
+ *
+ * ioredis connects eagerly and emits `error` for every failed connection
+ * attempt. Without a listener Node treats those events as unhandled and
+ * prints `[ioredis] Unhandled error event`, so every construction path must
+ * call this before any await/yield.
+ */
+function attachRedisErrorListener(target: RedisErrorEmitter, message: string): void {
+  target.on("error", (error: Error) => {
+    log.warn(message, { error: error.message });
+  });
+}
+
 function shouldUseMock(env: NodeJS.ProcessEnv): boolean {
   return (
     env.NODE_ENV === "test" ||
@@ -266,8 +284,10 @@ export function getCacheClient(
 
   if (shouldUseMock(env)) {
     log.info("Using in-memory mock Redis client for cache module");
-    const MockRedisConstructor = MockRedis as new () => CacheRedisClient;
-    client = new MockRedisConstructor();
+    const MockRedisConstructor = MockRedis as new () => CacheRedisClient & RedisErrorEmitter;
+    const mockClient = new MockRedisConstructor();
+    attachRedisErrorListener(mockClient, "Redis mock connection error");
+    client = mockClient;
     return client;
   }
 
@@ -282,7 +302,7 @@ export function getCacheClient(
     const reconnectConfig = sentinelReconnectConfigFromEnv(env);
     sentinelReconnectManager = new SentinelReconnectManager(reconnectConfig);
 
-    sentinelClient = new Redis({
+    const newSentinelClient = new Redis({
       sentinels: sentinelConfig.sentinels,
       name: sentinelConfig.masterName,
       role: sentinelConfig.role,
@@ -298,10 +318,9 @@ export function getCacheClient(
       ...(sentinelConfig.password ? { password: sentinelConfig.password, sentinelPassword: sentinelConfig.password } : {}),
       ...(sentinelConfig.username ? { username: sentinelConfig.username } : {}),
     });
+    attachRedisErrorListener(newSentinelClient, "Redis Sentinel connection error");
+    sentinelClient = newSentinelClient;
 
-    sentinelClient.on("error", (error: Error) => {
-      log.warn("Redis Sentinel connection error", { error: error.message });
-    });
     sentinelClient.on("+switch-master", (...args: unknown[]) => {
       log.warn("Redis Sentinel promoted a new master — scheduling one reconnect", { args });
       // ioredis normally reconnects by itself; this single-flight pass covers
@@ -331,14 +350,16 @@ export function getCacheClient(
     });
 
     const clusterOptions = buildClusterOptions(config);
-    cluster = new Cluster(config.nodes, clusterOptions);
+    const newCluster = new Cluster(config.nodes, clusterOptions);
+    attachRedisErrorListener(newCluster, "Redis cluster connection error");
+    cluster = newCluster;
     client = cluster as unknown as CacheRedisClient;
 
     startClusterHealthCheck(config);
   } else {
     const { host, port } = config.nodes[0] ?? { host: "localhost", port: 6379 };
     log.info("Connecting cache client in single-node mode", { host, port });
-    client = new Redis({
+    const singleNodeClient = new Redis({
       host,
       port,
       connectTimeout: config.connectTimeout,
@@ -346,7 +367,9 @@ export function getCacheClient(
       enableOfflineQueue: config.enableOfflineQueue,
       retryStrategy: config.retryStrategy,
       ...(config.password ? { password: config.password } : {}),
-    }) as unknown as CacheRedisClient;
+    });
+    attachRedisErrorListener(singleNodeClient, "Redis connection error");
+    client = singleNodeClient as unknown as CacheRedisClient;
   }
 
   return client;
@@ -396,11 +419,6 @@ function startClusterHealthCheck(config: RedisClusterConfig): void {
   };
 
   cluster?.on("connect", ensureMonitor);
-  cluster?.on("error", (error: Error) => {
-    // ioredis emits "error" for every failed node connection; without a
-    // listener Node treats it as an unhandled 'error' event and exits.
-    log.warn("Redis cluster connection error", { error: error.message });
-  });
 
   ensureMonitor();
 }

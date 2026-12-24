@@ -74,6 +74,7 @@ export class CostOptimizationEngine {
   private tagComplianceService: TagComplianceService;
   private config: CostEngineConfig;
   private isRunning: boolean = false;
+  private intervals: NodeJS.Timeout[] = [];
 
   constructor(config: CostEngineConfig) {
     this.config = config;
@@ -121,7 +122,12 @@ export class CostOptimizationEngine {
     console.log('Stopping Cloud Cost Optimization Engine...');
     this.isRunning = false;
 
-    // In production, clear all intervals/timers here
+    for (const interval of this.intervals) {
+      clearInterval(interval);
+    }
+    this.intervals = [];
+    this.billingService.stop();
+
     console.log('Cost optimization engine stopped');
   }
 
@@ -162,29 +168,39 @@ export class CostOptimizationEngine {
     // Mock implementation using setInterval
 
     if (this.config.features.billingIngestion) {
-      setInterval(() => this.runBillingIngestion(), 6 * 60 * 60 * 1000); // 6 hours
+      this.registerInterval(() => this.runBillingIngestion(), 6 * 60 * 60 * 1000); // 6 hours
     }
 
     if (this.config.features.rightsizing) {
-      setInterval(() => this.runRightsizingAnalysis(), 24 * 60 * 60 * 1000); // 24 hours
+      this.registerInterval(() => this.runRightsizingAnalysis(), 24 * 60 * 60 * 1000); // 24 hours
     }
 
     if (this.config.features.anomalyDetection) {
-      setInterval(() => this.runAnomalyDetection(), 60 * 60 * 1000); // 1 hour
+      this.registerInterval(() => this.runAnomalyDetection(), 60 * 60 * 1000); // 1 hour
     }
 
     if (this.config.features.budgetAlerts) {
-      setInterval(() => this.runBudgetCheck(), 4 * 60 * 60 * 1000); // 4 hours
+      this.registerInterval(() => this.runBudgetCheck(), 4 * 60 * 60 * 1000); // 4 hours
     }
 
     if (this.config.features.tagCompliance) {
-      setInterval(() => this.runTagCompliance(), 24 * 60 * 60 * 1000); // 24 hours
+      this.registerInterval(() => this.runTagCompliance(), 24 * 60 * 60 * 1000); // 24 hours
     }
 
     if (this.config.features.scheduling) {
       // Resource scheduling runs more frequently to handle cron schedules
-      setInterval(() => this.runResourceScheduling(), 5 * 60 * 1000); // 5 minutes
+      this.registerInterval(() => this.runResourceScheduling(), 5 * 60 * 1000); // 5 minutes
     }
+  }
+
+  private registerInterval(task: () => void, ms: number): void {
+    const handle = setInterval(() => {
+      void task();
+    }, ms);
+    if (typeof handle.unref === 'function') {
+      handle.unref();
+    }
+    this.intervals.push(handle);
   }
 
   /**

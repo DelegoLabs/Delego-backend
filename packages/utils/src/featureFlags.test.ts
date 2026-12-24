@@ -214,3 +214,22 @@ describe("FeatureFlagStore", () => {
     expect(store.getAuditLog()).toHaveLength(2);
   });
 });
+
+describe("evaluation override and rollout boundaries (#831)", () => {
+  it("treats the bucket boundary as exclusive and preserves false overrides", () => {
+    const user = "boundary-user";
+    const base = buildFlag({ defaultValue: true });
+    const bucket = bucketFor(base.key, user);
+    const rule: TargetingRule = { id: "override", attribute: "tier", operator: "in", values: ["pro"], rollout: bucket, value: false };
+    expect(evaluateFlag({ ...base, targetingRules: [rule] }, user, { tier: "pro" }).value).toBe(true);
+    expect(evaluateFlag({ ...base, targetingRules: [{ ...rule, rollout: bucket + 1 }] }, user, { tier: "pro" })).toMatchObject({ value: false, matchedRuleId: "override" });
+  });
+
+  it("falls through a matching but excluded override to the next rule", () => {
+    const rules: TargetingRule[] = [
+      { id: "excluded", attribute: "tier", operator: "in", values: ["pro"], rollout: 0, value: "first" },
+      { id: "fallback", attribute: "tier", operator: "in", values: ["pro"], rollout: 100, value: "second" },
+    ];
+    expect(evaluateFlag(buildFlag({ targetingRules: rules }), "user", { tier: "pro" })).toMatchObject({ value: "second", matchedRuleId: "fallback" });
+  });
+});

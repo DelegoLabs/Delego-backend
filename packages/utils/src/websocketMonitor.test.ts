@@ -169,3 +169,41 @@ describe("enableSocketKeepAlive", () => {
     expect(() => enableSocketKeepAlive({} as any)).not.toThrow();
   });
 });
+
+describe("heartbeat lifecycle (#831)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("cleans up both timers on close and cannot be restarted", () => {
+    const { socket, emit } = makeFakeSocket();
+    const onStalled = vi.fn();
+    const monitor = new WebSocketStallMonitor(socket, { onStalled }, {
+      heartbeatIntervalMs: 100, readTimeoutMs: 1000, reconnectBackoffMs: 50, maxConsecutiveMisses: 5,
+    });
+    monitor.start();
+    monitor.start();
+    vi.advanceTimersByTime(100);
+    expect(socket.ping).toHaveBeenCalledTimes(1);
+    emit("close");
+    monitor.start();
+    vi.advanceTimersByTime(2000);
+    expect(socket.ping).toHaveBeenCalledTimes(1);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    expect(onStalled).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("clears the heartbeat after reporting a read timeout once", () => {
+    const { socket } = makeFakeSocket();
+    const onStalled = vi.fn();
+    const monitor = new WebSocketStallMonitor(socket, { onStalled }, {
+      heartbeatIntervalMs: 100, readTimeoutMs: 250, reconnectBackoffMs: 50, maxConsecutiveMisses: 10,
+    });
+    monitor.start();
+    vi.advanceTimersByTime(1000);
+    expect(onStalled).toHaveBeenCalledTimes(1);
+    expect(onStalled).toHaveBeenCalledWith("read_timeout");
+    expect(socket.ping).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});

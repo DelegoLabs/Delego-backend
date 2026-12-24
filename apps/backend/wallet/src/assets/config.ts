@@ -18,8 +18,8 @@ export interface StellarConfig {
 export function getStellarConfig(): StellarConfig {
   const network = (process.env.STELLAR_NETWORK ?? "testnet").toLowerCase() as StellarNetwork;
 
-  // Return mock config early if mock mode is enabled
-  if (isMockModeEnabled()) {
+  // Return mock config early if mock mode is explicitly enabled via MOCK_HORIZON
+  if (process.env.MOCK_HORIZON === "true") {
     return {
       network: "testnet",
       horizonUrl: "mock://horizon",

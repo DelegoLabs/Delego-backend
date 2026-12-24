@@ -82,4 +82,14 @@ describe("getCacheClient", () => {
     } as NodeJS.ProcessEnv);
     expect(client).toBeDefined();
   });
+
+  it("attaches an error listener immediately to the mock client", () => {
+    process.env.NODE_ENV = "test";
+    const client = getCacheClient();
+    const emitter = client as unknown as {
+      listenerCount?: (event: string) => number;
+    };
+
+    expect(emitter.listenerCount?.("error") ?? 0).toBeGreaterThanOrEqual(1);
+  });
 });

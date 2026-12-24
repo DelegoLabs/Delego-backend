@@ -25,6 +25,7 @@ const opensslAvailable = await new Promise((resolve) => {
   execFile("openssl", ["version"], (err) => resolve(!err));
 });
 
+
 describe("cert expiry checker against a live TLS server", { skip: !opensslAvailable }, () => {
   /** HTTPS server hosting the self-signed cert under test. */
   let server = null;

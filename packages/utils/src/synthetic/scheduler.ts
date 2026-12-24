@@ -13,6 +13,7 @@ export class CheckScheduler {
   public checks = new Map<string, SyntheticCheck>();
   private schedules = new Map<string, Schedule>();
   private runningTasks = new Map<string, NodeJS.Timeout | number>();
+  private runningExecutions = new Set<string>();
   private defaultFrequency = 60; // 1 minute
 
   constructor(setupDefaults = false) {
@@ -126,19 +127,28 @@ export class CheckScheduler {
   async executeSchedule(scheduleId: string, executeCheck: (checkId: string) => Promise<void>): Promise<void> {
     const schedule = this.schedules.get(scheduleId);
     if (!schedule) return;
+    if (this.runningExecutions.has(scheduleId)) {
+      log.info("Skipping overlapping schedule execution", { id: scheduleId });
+      return;
+    }
 
-    log.info("Executing schedule", { id: scheduleId, checks: schedule.checks.length });
+    this.runningExecutions.add(scheduleId);
+    try {
+      log.info("Executing schedule", { id: scheduleId, checks: schedule.checks.length });
 
-    // Execute all checks in this schedule
-    for (const checkId of schedule.checks) {
-      try {
-        await executeCheck(checkId);
-      } catch (err) {
-        log.error("Check execution failed", {
-          checkId,
-          error: (err as Error).message,
-        });
+      // Execute all checks in this schedule
+      for (const checkId of schedule.checks) {
+        try {
+          await executeCheck(checkId);
+        } catch (err) {
+          log.error("Check execution failed", {
+            checkId,
+            error: (err as Error).message,
+          });
+        }
       }
+    } finally {
+      this.runningExecutions.delete(scheduleId);
     }
   }
 

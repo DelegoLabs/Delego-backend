@@ -16,13 +16,15 @@ import {
   _resetCacheClientForTesting,
 } from "./client.js";
 
-const { clusterMock, redisMock, nodesMock, clusterListeners } = vi.hoisted(() => {
-  const listeners = new Map<string, Array<(payload?: unknown) => void>>();
+const { clusterMock, redisMock, nodesMock, clusterListeners, redisListeners } = vi.hoisted(() => {
+  const clusterListenerMap = new Map<string, Array<(payload?: unknown) => void>>();
+  const redisListenerMap = new Map<string, Array<(payload?: unknown) => void>>();
   return {
     clusterMock: vi.fn(),
     redisMock: vi.fn(),
     nodesMock: vi.fn((_role?: string): unknown[] => []),
-    clusterListeners: listeners,
+    clusterListeners: clusterListenerMap,
+    redisListeners: redisListenerMap,
   };
 });
 
@@ -43,6 +45,12 @@ vi.mock("ioredis", () => ({
     }
   },
   Redis: class MockRedis {
+    on(event: string, handler: (payload?: unknown) => void) {
+      const handlers = redisListeners.get(event) ?? [];
+      handlers.push(handler);
+      redisListeners.set(event, handlers);
+      return this;
+    }
     quit = vi.fn(async () => "OK");
     constructor(...args: unknown[]) {
       redisMock(...args);
@@ -73,6 +81,13 @@ function emitClusterEvent(event: string, payload?: unknown): void {
   for (const handler of handlers!) handler(payload);
 }
 
+/** Invoke every handler `getCacheClient` registered for a Redis event. */
+function emitRedisEvent(event: string, payload?: unknown): void {
+  const handlers = redisListeners.get(event);
+  expect(handlers, `no listener registered for "${event}"`).toBeDefined();
+  for (const handler of handlers!) handler(payload);
+}
+
 describe("getCacheClient — cluster mode wiring", () => {
   beforeEach(() => {
     clusterMock.mockClear();
@@ -80,6 +95,7 @@ describe("getCacheClient — cluster mode wiring", () => {
     nodesMock.mockClear();
     nodesMock.mockReturnValue([]);
     clusterListeners.clear();
+    redisListeners.clear();
     _resetCacheClientForTesting();
   });
 
@@ -260,6 +276,7 @@ describe("getCacheClient — single-node mode", () => {
     nodesMock.mockClear();
     nodesMock.mockReturnValue([]);
     clusterListeners.clear();
+    redisListeners.clear();
     _resetCacheClientForTesting();
   });
 
@@ -285,6 +302,60 @@ describe("getCacheClient — single-node mode", () => {
     expect(getClusterHealthMonitor()).toBeNull();
     expect(getClusterFailoverClient()).toBeNull();
   });
+
+  it("attaches an error listener immediately to the standalone Redis client", () => {
+    getCacheClient(clusterConfig(["10.0.0.1:6379"]), PRODUCTION_ENV);
+
+    // Without an "error" listener ioredis prints unhandled ECONNREFUSED noise
+    // when Redis is unavailable (e.g. the cache package tests).
+    expect(redisListeners.has("error")).toBe(true);
+  });
+
+  it("does not throw when the standalone client emits a connection error", () => {
+    getCacheClient(clusterConfig(["10.0.0.1:6379"]), PRODUCTION_ENV);
+
+    expect(() =>
+      emitRedisEvent("error", new Error("connect ECONNREFUSED 127.0.0.1:6379"))
+    ).not.toThrow();
+  });
+});
+
+describe("getCacheClient — Sentinel mode", () => {
+  beforeEach(() => {
+    clusterMock.mockClear();
+    redisMock.mockClear();
+    nodesMock.mockClear();
+    nodesMock.mockReturnValue([]);
+    clusterListeners.clear();
+    redisListeners.clear();
+    _resetCacheClientForTesting();
+  });
+
+  afterEach(async () => {
+    await disconnectCacheClient();
+    _resetCacheClientForTesting();
+  });
+
+  it("attaches an error listener immediately to the Sentinel Redis client", () => {
+    getCacheClient(clusterConfig(["10.0.0.1:6379"]), {
+      NODE_ENV: "production",
+      REDIS_SENTINELS: "sentinel-1:26379",
+    } as NodeJS.ProcessEnv);
+
+    expect(redisMock).toHaveBeenCalledTimes(1);
+    expect(redisListeners.has("error")).toBe(true);
+  });
+
+  it("does not throw when the Sentinel client emits a connection error", () => {
+    getCacheClient(clusterConfig(["10.0.0.1:6379"]), {
+      NODE_ENV: "production",
+      REDIS_SENTINELS: "sentinel-1:26379",
+    } as NodeJS.ProcessEnv);
+
+    expect(() =>
+      emitRedisEvent("error", new Error("connect ECONNREFUSED 127.0.0.1:26379"))
+    ).not.toThrow();
+  });
 });
 
 describe("getCacheClient — mock mode", () => {
@@ -294,6 +365,7 @@ describe("getCacheClient — mock mode", () => {
     nodesMock.mockClear();
     nodesMock.mockReturnValue([]);
     clusterListeners.clear();
+    redisListeners.clear();
     _resetCacheClientForTesting();
   });
 
