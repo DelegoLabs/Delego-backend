@@ -22,6 +22,9 @@ import type {
 
 const log = createLogger('payments:blend-yield', process.env.LOG_LEVEL ?? 'info');
 
+/** Used when the caller does not configure `apyStalenessThresholdMs`. */
+export const DEFAULT_APY_STALENESS_THRESHOLD_MS = 60_000;
+
 export class BlendYieldCoordinator {
   private server: rpc.Server;
 
@@ -32,6 +35,29 @@ export class BlendYieldCoordinator {
     this.server = new rpc.Server(config.rpcUrl, {
       allowHttp: true,
     });
+  }
+
+  /** Configured APY freshness window, falling back to the default. */
+  get stalenessThresholdMs(): number {
+    const configured = this.config.apyStalenessThresholdMs;
+    return typeof configured === 'number' && Number.isFinite(configured) && configured > 0
+      ? configured
+      : DEFAULT_APY_STALENESS_THRESHOLD_MS;
+  }
+
+  /**
+   * True when a reading's `fetchedAt` is older than the staleness threshold
+   * (or cannot be parsed, in which case it is treated as stale).
+   */
+  isStale(reading: Pick<ApyReading, 'fetchedAt'>, now: number = Date.now()): boolean {
+    const fetchedAtMs = Date.parse(reading.fetchedAt);
+    if (!Number.isFinite(fetchedAtMs)) return true;
+    return now - fetchedAtMs > this.stalenessThresholdMs;
+  }
+
+  /** A reading is usable only when it is both valid and fresh. */
+  isApyUsable(reading: ApyReading, now: number = Date.now()): boolean {
+    return reading.isValid && !this.isStale(reading, now);
   }
 
   /**
@@ -48,25 +74,47 @@ export class BlendYieldCoordinator {
 
       try {
         // Attempt RPC call to get APY (mock implementation for Blend protocol)
-        const apy = await this.queryApyFromRpc(controller.signal);
+        const rawReading = await this.queryApyFromRpc(controller.signal);
         clearTimeout(timeoutId);
+
+        const apy = typeof rawReading === 'number' ? rawReading : rawReading.apy;
+        const fetchedAt = typeof rawReading === 'number'
+          ? new Date().toISOString()
+          : rawReading.fetchedAt ?? new Date().toISOString();
 
         // Validate the APY reading
         if (!Number.isFinite(apy) || apy < 0 || apy > 10000) {
           log.warn("Invalid APY reading rejected", { apy, reason: apy < 0 ? "negative" : !Number.isFinite(apy) ? "NaN/Infinity" : "excessive" });
           return {
             apy: 0,
-            fetchedAt: new Date().toISOString(),
+            fetchedAt,
             isValid: false,
             error: `Invalid APY: ${apy}`,
           };
         }
 
-        return {
+        const reading: ApyReading = {
           apy,
-          fetchedAt: new Date().toISOString(),
+          fetchedAt,
           isValid: true,
         };
+
+        // Reject readings that are older than the configured freshness window
+        if (this.isStale(reading)) {
+          log.warn("Stale APY reading rejected", {
+            apy,
+            fetchedAt,
+            stalenessThresholdMs: this.stalenessThresholdMs,
+          });
+          return {
+            apy: 0,
+            fetchedAt,
+            isValid: false,
+            error: `Stale APY: reading from ${fetchedAt} is older than ${this.stalenessThresholdMs}ms`,
+          };
+        }
+
+        return reading;
       } catch (err) {
         clearTimeout(timeoutId);
         throw err;
@@ -99,9 +147,14 @@ export class BlendYieldCoordinator {
   }
 
   /**
-   * Query APY from RPC - placeholder for actual Blend protocol RPC call
+   * Query APY from RPC - placeholder for actual Blend protocol RPC call.
+   * Implementations may return a bare rate (stamped with the current time) or
+   * an explicit `{ apy, fetchedAt }` pair so cached readings can be checked
+   * against `apyStalenessThresholdMs`.
    */
-  private async queryApyFromRpc(_signal: AbortSignal): Promise<number> {
+  private async queryApyFromRpc(
+    _signal: AbortSignal,
+  ): Promise<number | { apy: number; fetchedAt?: string }> {
     // In production, this would call the Blend protocol RPC
     // For now, simulate a call that could fail or return invalid data
     // throw new Error("RPC not implemented");
@@ -123,21 +176,27 @@ export class BlendYieldCoordinator {
 
       const position = positionResult.rows[0] as BlendSupplyPosition;
       const apyReading = await this.fetchValidApy();
+      const apyUsable = this.isApyUsable(apyReading);
 
-      // If APY is invalid, log but continue with principal only
-      if (!apyReading.isValid) {
-        log.warn("Using principal-only value due to invalid APY", {
+      // If APY is invalid or stale, log but continue with principal only
+      if (!apyUsable) {
+        log.warn("Using principal-only value due to unusable APY", {
           escrowId,
           apyError: apyReading.error,
+          isStale: this.isStale(apyReading),
+          stalenessThresholdMs: this.stalenessThresholdMs,
         });
       }
 
-      // Calculate yield based on valid APY
+      // Calculate yield based on fresh, valid APY
       let yieldEarned = "0";
-      if (apyReading.isValid && apyReading.apy > 0) {
+      if (apyUsable && apyReading.apy > 0) {
         const principal = BigInt(position.depositedAmountStroops);
-        // Simple interest calculation: principal * APY (annualized, simplified)
-        const yieldBigInt = (principal * BigInt(Math.floor(apyReading.apy * 10000))) / BigInt(10000 * 100);
+        // Simple interest calculation: principal * APY (annualized, simplified).
+        // `apy` is a decimal fraction (0.05 = 5%), so scale it to basis points
+        // before applying it to stroops to avoid double-dividing by 100.
+        const apyBasisPoints = BigInt(Math.round(apyReading.apy * 10_000));
+        const yieldBigInt = (principal * apyBasisPoints) / BigInt(10_000);
         yieldEarned = yieldBigInt.toString();
       }
 
