@@ -63,7 +63,44 @@ Automated TLS certificate management for the Delego backend.
 | `CERT_EXPIRY_PROBE_PORT` | `443` | TLS port probed on merchant domains |
 | `CERT_EXPIRY_PROBE_TIMEOUT_MS` | `10000` | Per-probe connect timeout |
 
-### Storage key rotation (#400)
+### Certificate expiry warning threshold
+
+The certificate-expiry warning threshold is defined once in the shared
+`@delegolabs/types` package as `CERT_EXPIRY_WARNING_DAYS` (currently `14`).
+The package's public barrel, `packages/types/src/index.ts`, re-exports this
+constant together with the certificate-expiry types. Consumers should import
+the constant from `@delegolabs/types`, rather than duplicating the numeric
+default.
+
+The TLS probe in `src/expiry/probe.ts` uses that shared constant as its
+default warning threshold. Its `ProbeOptions.warningDays` option can override
+the threshold for an individual probe. If the shared constant is not a finite
+number at runtime, the probe falls back to 14 days so expiry evaluation still
+has a safe default. `buildCertStatus` marks a certificate as expiring soon
+when its whole-day `daysRemaining` value is less than or equal to the
+effective threshold; an already-expired certificate therefore also qualifies.
+
+The environment variable `CERT_EXPIRY_WARNING_DAYS` configures the expiry
+checker at service startup (default: `14`). Keep this value aligned with the
+shared default when changing the policy. The probe's option-level override is
+useful for callers and tests that need a different threshold without changing
+the global configuration.
+
+Example:
+
+```ts
+import { CERT_EXPIRY_WARNING_DAYS } from "@delegolabs/types";
+import { buildCertStatus } from "./expiry/probe.js";
+
+const status = buildCertStatus(
+  "shop.example.com",
+  new Date("2030-01-20T00:00:00.000Z"),
+  new Date("2030-01-01T00:00:00.000Z"),
+  CERT_EXPIRY_WARNING_DAYS,
+);
+```
+
+## Storage key rotation (#400)
 
 | Variable | Default | Description |
 |---|---|---|
