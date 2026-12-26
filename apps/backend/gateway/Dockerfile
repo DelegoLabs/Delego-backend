@@ -29,6 +29,12 @@ RUN pnpm --filter @delegolabs/gateway... build
 RUN pnpm --filter @delegolabs/gateway deploy --prod /out/gateway
 
 FROM node:20-alpine AS runtime
+# Apply Alpine security updates and drop npm/corepack/npx: the runtime only
+# executes `node`, and the bundled package managers carry their own
+# high-severity transitive advisories that are not used in the image.
+RUN apk upgrade --no-cache \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+  && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 RUN addgroup -S delego && adduser -S delego -G delego
 WORKDIR /app
 COPY --from=deps --chown=delego:delego /out/gateway ./

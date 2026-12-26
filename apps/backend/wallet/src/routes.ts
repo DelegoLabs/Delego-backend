@@ -753,8 +753,12 @@ export function registerRoutes(
             // Verify account exists before retrieving history
             await retryWithBackoff(() => server.loadAccount(address));
 
-            let builder = server
-              .transactions()
+            // The mock server only implements the subset used in tests; the
+            // real builder is the canonical type for this call chain.
+            const transactions = server.transactions() as ReturnType<
+              Horizon.Server["transactions"]
+            >;
+            let builder = transactions
               .forAccount(address)
               .limit(20)
               .order("desc");

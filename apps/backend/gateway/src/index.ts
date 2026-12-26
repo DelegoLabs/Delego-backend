@@ -27,8 +27,8 @@ import { getEmergencyKillSwitchService } from "./emergency/killSwitch.js";
 import { startSessionRevocationListener } from "./auth/sessionRevocation.js";
 import { registerGracefulShutdown } from "./shutdown.js";
 import { startMetricsSampling, adaptiveRateLimitingMiddleware } from "./rateLimit/adaptive.js";
-import { sequelize, initializeDbMetrics } from "./db.js";
-import { withSentryMiddleware, withSentryRoutes } from "./observability/sentryRequest.js";
+import { initializeDbMetrics } from "./db.js";
+import { withSentryMiddleware, withSentryRoutes, type Middleware } from "./observability/sentryRequest.js";
 import { startBulkCatalogImportWorker } from "./catalog/bulkImport/queue.js";
 import { validateRequest } from "./middleware/validateRequest.js";
 
@@ -54,7 +54,7 @@ if (sentryConfig) {
 
 const port = Number(process.env.GATEWAY_PORT ?? DEFAULT_PORT);
 
-log.info({ port, nodeEnv, logLevel }, "Starting gateway");
+log.info("Starting gateway", { port, nodeEnv, logLevel });
 
 // Start emergency kill-switch subscriber
 getEmergencyKillSwitchService().start().catch((err) => {

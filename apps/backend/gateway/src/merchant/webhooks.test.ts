@@ -22,7 +22,7 @@ const mockPool = {
 } as unknown as Pool;
 
 // Mock auth
-vi.mock("../middleware/auth.js", () => ({
+vi.mock("../../middleware/auth.js", () => ({
   extractAuth: vi.fn(() => ({
     userId: "test-user-123",
     merchantId: "test-merchant-456",
@@ -30,7 +30,7 @@ vi.mock("../middleware/auth.js", () => ({
 }));
 
 // Mock request/response helpers
-vi.mock("../src/request.js", () => ({
+vi.mock("../request.js", () => ({
   readJsonBody: vi.fn(async (req: IncomingMessage) => {
     return new Promise((resolve) => {
       let body = "";
@@ -46,7 +46,7 @@ vi.mock("../src/request.js", () => ({
   BodyTooLargeError: class BodyTooLargeError extends Error {},
 }));
 
-vi.mock("../src/errors.js", () => ({
+vi.mock("../errors.js", () => ({
   badRequest: vi.fn((res: ServerResponse, message: string) => {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: { code: "BAD_REQUEST", message } }));

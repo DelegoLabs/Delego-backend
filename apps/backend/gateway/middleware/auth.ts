@@ -10,6 +10,8 @@ import {
 export interface AuthContext {
   userId: string | null;
   token: string | null;
+  /** Merchant id when the token carries one; callers fall back to userId. */
+  merchantId?: string;
 }
 
 export interface AuthenticatedUserContext {

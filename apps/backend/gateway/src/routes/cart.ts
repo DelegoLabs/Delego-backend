@@ -33,11 +33,11 @@ export const MAX_CART_ITEM_QUANTITY = 9999;
 
 const CartLineItemSchema = z.object({
   merchantId: z
-    .string({ required_error: "merchantId is required" })
+    .string({ error: "merchantId is required" })
     .min(1, "merchantId cannot be empty")
     .max(64, "merchantId must be at most 64 characters"),
   productId: z
-    .string({ required_error: "productId is required" })
+    .string({ error: "productId is required" })
     .min(1, "productId cannot be empty")
     .max(64, "productId must be at most 64 characters"),
   skuId: z
@@ -46,22 +46,22 @@ const CartLineItemSchema = z.object({
     .max(64, "skuId must be at most 64 characters")
     .optional(),
   quantity: z
-    .number({ required_error: "quantity is required" })
+    .number({ error: "quantity is required" })
     .int("quantity must be an integer")
     .min(0, "quantity cannot be negative")
     .max(MAX_CART_ITEM_QUANTITY, `quantity must be at most ${MAX_CART_ITEM_QUANTITY}`),
   updatedAt: z
-    .string({ required_error: "updatedAt is required" })
+    .string({ error: "updatedAt is required" })
     .refine((val) => !Number.isNaN(Date.parse(val)), "updatedAt must be a valid ISO date string"),
 });
 
 export const CartSyncRequestSchema: z.ZodType<CartSyncRequest> = z.object({
   cartId: z
-    .string({ required_error: "cartId is required" })
+    .string({ error: "cartId is required" })
     .min(1, "cartId cannot be empty")
     .max(64, "cartId must be at most 64 characters"),
   clientVersion: z
-    .number({ required_error: "clientVersion is required" })
+    .number({ error: "clientVersion is required" })
     .int("clientVersion must be an integer")
     .min(0, "clientVersion cannot be negative"),
   items: z
@@ -92,7 +92,7 @@ export async function syncCartHandler(
 
     const validationResult = CartSyncRequestSchema.safeParse(rawBody);
     if (!validationResult.success) {
-      const details = validationResult.error.errors.map((err) => ({
+      const details = validationResult.error.issues.map((err) => ({
         field: err.path.join("."),
         message: err.message,
       }));

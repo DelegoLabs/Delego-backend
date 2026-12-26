@@ -140,7 +140,7 @@ export function validateDiscountInput(
   if (!parsed.success) {
     return {
       ok: false,
-      details: parsed.error.errors.map((err) => ({
+      details: parsed.error.issues.map((err) => ({
         field: `${fieldPrefix}${err.path.join(".")}`,
         message: err.message,
       })),

@@ -176,6 +176,74 @@ export async function createPaymentRecord(
   return record;
 }
 
+// ---------------------------------------------------------------------------
+// Status transition guards & optimistic concurrency
+// ---------------------------------------------------------------------------
+
+/**
+ * Allowed status transitions for a payment record.
+ *
+ * `released` and `refunded` are terminal. `failed` is retryable, so it may go
+ * back to `pending`/`funded`. Re-applying the current status is always allowed
+ * (see {@link canTransitionStatus}) so idempotent writers don't trip the guard.
+ */
+export const ALLOWED_STATUS_TRANSITIONS: Readonly<
+  Record<PaymentRecordStatus, readonly PaymentRecordStatus[]>
+> = {
+  pending: ["funded", "failed"],
+  funded: ["released", "refunded", "disputed", "failed"],
+  disputed: ["released", "refunded", "failed"],
+  failed: ["pending", "funded"],
+  released: [],
+  refunded: [],
+};
+
+/** True when `to` is a legal next status for `from` (or a no-op re-apply). */
+export function canTransitionStatus(
+  from: PaymentRecordStatus,
+  to: PaymentRecordStatus
+): boolean {
+  if (from === to) return true;
+  return ALLOWED_STATUS_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+/** Raised when a caller tries to move a payment record between incompatible states. */
+export class InvalidStatusTransitionError extends Error {
+  constructor(
+    public readonly from: PaymentRecordStatus,
+    public readonly to: PaymentRecordStatus
+  ) {
+    super(`Invalid payment record status transition: ${from} -> ${to}`);
+    this.name = "InvalidStatusTransitionError";
+  }
+}
+
+/** Throws {@link InvalidStatusTransitionError} when `from -> to` is not allowed. */
+export function assertStatusTransition(
+  from: PaymentRecordStatus,
+  to: PaymentRecordStatus
+): void {
+  if (!canTransitionStatus(from, to)) {
+    throw new InvalidStatusTransitionError(from, to);
+  }
+}
+
+/**
+ * Raised when an update guarded by {@link PaymentRecordUpdate.expectedStatus}
+ * matches no row: another writer changed the record first.
+ */
+export class PaymentRecordConcurrencyError extends Error {
+  constructor(
+    public readonly id: string,
+    public readonly expectedStatus: PaymentRecordStatus
+  ) {
+    super(
+      `Payment record ${id} was modified concurrently (expected status ${expectedStatus})`
+    );
+    this.name = "PaymentRecordConcurrencyError";
+  }
+}
+
 export interface PaymentRecordUpdate {
   escrowId?: string;
   status?: PaymentRecordStatus;
@@ -184,12 +252,24 @@ export interface PaymentRecordUpdate {
   refundTxHash?: string | null;
   disputeTxHash?: string | null;
   failureReason?: string | null;
+  /**
+   * Optimistic-concurrency guard. When set, the write only applies if the
+   * stored status still equals this value; otherwise a
+   * {@link PaymentRecordConcurrencyError} is thrown. When combined with
+   * `status`, the `expectedStatus -> status` transition is validated first.
+   */
+  expectedStatus?: PaymentRecordStatus;
 }
 
 export async function updatePaymentRecord(
   id: string,
   update: PaymentRecordUpdate
 ): Promise<PaymentRecord> {
+  // Reject illegal status moves before touching the database.
+  if (update.expectedStatus !== undefined && update.status !== undefined) {
+    assertStatusTransition(update.expectedStatus, update.status);
+  }
+
   const fields: string[] = [];
   const values: unknown[] = [id];
 
@@ -206,12 +286,25 @@ export async function updatePaymentRecord(
   if (update.disputeTxHash !== undefined) addField("dispute_tx_hash", update.disputeTxHash);
   if (update.failureReason !== undefined) addField("failure_reason", update.failureReason);
 
+  // Optimistic-concurrency guard: only match rows still in the expected state.
+  const whereClauses = ["id = $1"];
+  if (update.expectedStatus !== undefined) {
+    values.push(update.expectedStatus);
+    whereClauses.push(`status = $${values.length}`);
+  }
+  const where = whereClauses.join(" AND ");
+
   if (fields.length === 0) {
     const { rows } = await getPool().query<PaymentRecordRow>(
-      `SELECT * FROM payment_records WHERE id = $1`,
-      [id]
+      `SELECT * FROM payment_records WHERE ${where}`,
+      values
     );
-    if (!rows[0]) throw new Error(`Payment record not found: ${id}`);
+    if (!rows[0]) {
+      if (update.expectedStatus !== undefined) {
+        throw new PaymentRecordConcurrencyError(id, update.expectedStatus);
+      }
+      throw new Error(`Payment record not found: ${id}`);
+    }
     return mapRow(rows[0]);
   }
 
@@ -220,12 +313,17 @@ export async function updatePaymentRecord(
   const { rows } = await getPool().query<PaymentRecordRow>(
     `UPDATE payment_records
      SET ${fields.join(", ")}
-     WHERE id = $1
+     WHERE ${where}
      RETURNING *`,
     values
   );
 
-  if (!rows[0]) throw new Error(`Payment record not found: ${id}`);
+  if (!rows[0]) {
+    if (update.expectedStatus !== undefined) {
+      throw new PaymentRecordConcurrencyError(id, update.expectedStatus);
+    }
+    throw new Error(`Payment record not found: ${id}`);
+  }
   return mapRow(rows[0]);
 }
 

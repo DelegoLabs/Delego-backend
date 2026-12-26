@@ -41,31 +41,31 @@ describe("requireAuth error paths", () => {
 
   it("rejects malformed JWT format", async () => {
     const mw = requireAuth();
-    const { res, status, body } = mockRes();
+    const response = mockRes();
     let nextCalled = false;
-    mw(mockReq("Bearer not-a-jwt"), res, () => { nextCalled = true; });
+    mw(mockReq("Bearer not-a-jwt"), response.res, () => { nextCalled = true; });
     expect(nextCalled).toBe(false);
-    expect(status).toBe(401);
-    expect(body).toContain("Invalid or expired token");
+    expect(response.status).toBe(401);
+    expect(response.body).toContain("Invalid or expired token");
   });
 
   it("rejects invalid signature", async () => {
     const token = makeToken({ userId: "u1", exp: Math.floor(Date.now() / 1000) + 3600 }, SECRET, true);
     const mw = requireAuth();
-    const { res, status } = mockRes();
+    const response = mockRes();
     let nextCalled = false;
-    mw(mockReq(`Bearer ${token}`), res, () => { nextCalled = true; });
+    mw(mockReq(`Bearer ${token}`), response.res, () => { nextCalled = true; });
     expect(nextCalled).toBe(false);
-    expect(status).toBe(401);
+    expect(response.status).toBe(401);
   });
 
   it("rejects token missing user identity claim", async () => {
     const token = makeToken({ exp: Math.floor(Date.now() / 1000) + 3600 }, SECRET);
     const mw = requireAuth();
-    const { res, status } = mockRes();
+    const response = mockRes();
     let nextCalled = false;
-    mw(mockReq(`Bearer ${token}`), res, () => { nextCalled = true; });
+    mw(mockReq(`Bearer ${token}`), response.res, () => { nextCalled = true; });
     expect(nextCalled).toBe(false);
-    expect(status).toBe(401);
+    expect(response.status).toBe(401);
   });
 });
