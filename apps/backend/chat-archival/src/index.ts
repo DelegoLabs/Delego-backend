@@ -10,6 +10,7 @@ import { LLMSummarizationService } from "./llm.js";
 import { ChatArchivalServiceImpl } from "./service.js";
 import { ChatArchivalWorker } from "./worker.js";
 import { registerRoutes } from "./routes.js";
+import { startArchivalScheduler } from "./scheduler.js";
 
 const SERVICE_NAME = "chat-archival";
 const VERSION = "0.0.1";
@@ -40,6 +41,7 @@ const archivalService = database
 
 // Create and start worker
 let worker: ChatArchivalWorker | null = null;
+let stopArchivalScheduler = (): void => undefined;
 if (archivalService && database) {
   worker = new ChatArchivalWorker(archivalService, {
     concurrency: Number(process.env.CHAT_ARCHIVAL_CONCURRENCY ?? 5),
@@ -54,7 +56,7 @@ if (archivalService && database) {
   const batchSize = Number(process.env.CHAT_ARCHIVAL_BATCH_SIZE ?? 100);
   const dryRun = process.env.CHAT_ARCHIVAL_DRY_RUN === "true";
 
-  setInterval(async () => {
+  ({ stop: stopArchivalScheduler } = startArchivalScheduler(async () => {
     try {
       log.info("Running scheduled batch archival", { olderThanDays, batchSize, dryRun });
       await worker?.scheduleBatchArchival(olderThanDays, batchSize, dryRun);
@@ -63,7 +65,7 @@ if (archivalService && database) {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }, scheduleInterval);
+  }, scheduleInterval));
 
   // Run initial batch on startup (optional)
   if (process.env.CHAT_ARCHIVAL_RUN_ON_STARTUP === "true") {
@@ -161,6 +163,8 @@ startHttpServer({
 // Graceful shutdown
 async function shutdown(signal: string): Promise<void> {
   log.info("Shutting down", { signal });
+
+  stopArchivalScheduler();
   
   if (worker) {
     await worker.close();
